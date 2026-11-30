@@ -50,7 +50,7 @@ It includes ROUNDED arithmetic, implied decimals, COMP-3, a date field, negative
 ON SIZE ERROR, and a bad-record path driven by file status. See [samples/README.md](samples/README.md).
 
 ## Pipeline and where Gemini is used
-All Gemini calls use **one model, set by `GEMINI_MODEL`** (default `gemini-3.6-flash`). Change it in `.env`; no code edits are needed.
+All Gemini calls use **`GEMINI_MODEL`** (default `gemini-3.6-flash`). If it is out of quota or unavailable, they fall back through **`GEMINI_FALLBACK_MODELS`** in order (default: `gemini-3.5-flash`, `gemini-3.8-flash`, `gemini-3.7-flash`, `gemini-3.5-flash-lite`, `gemini-3.1-flash-lite`, `gemini-2.5-flash-lite`). Both are set in `.env`, with no code edits. Every result and every `results.csv` row records the models that actually answered, so a fallback is never hidden; the UI flags it in red. Note that lite models are weaker, so parity may drop when they answer.
 
 | Step | Gemini? | What happens |
 |---|---|---|
@@ -61,7 +61,7 @@ All Gemini calls use **one model, set by `GEMINI_MODEL`** (default `gemini-3.6-f
 | 5. Run | no | COBOL binary and Python in a temp dir with a timeout, rlimits and a stripped env |
 | 6. Compare | no | Byte-for-byte per record; differing fields → implicated functions |
 | 7. Repair | **yes** (`GEMINI_MODEL`) | Failing records + diff sent back; **at most 3 repairs** (`MAX_REPAIR_ATTEMPTS`). Every attempt is stored with its code, diff and parity |
-| 8. Retries | n/a | 429/5xx/network errors: exponential backoff + jitter, at most `GEMINI_MAX_RETRIES`. After that the run ends in a clear `failed` state |
+| 8. Retries + fallback | n/a | Transient errors (5xx, timeouts) are retried on the same model with exponential backoff, at most `GEMINI_MAX_RETRIES` times. Quota exhaustion (429), an unavailable model (404) or persistent 5xx moves to the next model in `GEMINI_FALLBACK_MODELS`, and the failed model is skipped for a cooldown. An invalid key or bad request (400/401/403) fails at once, since no other model would help. When every model fails, the run ends in a clear `failed` state listing each model's error |
 | 9. Risk flags | no | A function is flagged "needs human review" if it is implicated in a diff, handles money, rounding, dates or errors, or has no attributed check (unverified) |
 
 The UI shows COBOL and Python side by side; clicking a Python function highlights its COBOL lines.

@@ -193,7 +193,7 @@ class Pipeline:
                 "stderr": "\n".join(stderr)[-4000:]}
 
     def run(self) -> dict:
-        result = {"status": "failed", "error": None, "model": self.gemini.model, "rules": [],
+        result = {"status": "failed", "error": None, "model": self.gemini.model, "model_chain": self.gemini.models, "rules": [],
                   "edge_cases": [], "attempts": [], "selected_attempt": None, "functions": [],
                   "cobol_source": self.cobol, "inputs": list(self.inputs), "time_to_parity_s": None}
         try:

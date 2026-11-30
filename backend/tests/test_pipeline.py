@@ -9,7 +9,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from app import config, pipeline  # noqa: E402
-from app.gemini_client import Gemini  # noqa: E402
+from app.gemini_client import Gemini, GeminiFailure, Usage, reset_cooldowns  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 COBOL = (ROOT / "samples/INTCALC.cbl").read_text()
@@ -33,12 +33,19 @@ class Resp:
 class StubModels:
     """Replies by stage keyword in the prompt; `script` lets a test inject HTTP errors first."""
 
-    def __init__(self, script=None):
+    def __init__(self, script=None, by_model=None):
         self.script = list(script or [])
-        self.calls = 0
+        self.by_model = {k: list(v) for k, v in (by_model or {}).items()}
+        self.calls, self.seen = 0, []
 
     def generate_content(self, model, contents, config):
         self.calls += 1
+        self.seen.append(model)
+        per_model = self.by_model.get(model)
+        if per_model:
+            err = per_model.pop(0)
+            if err:
+                raise HTTPError(err)
         if self.script:
             err = self.script.pop(0)
             if err:
@@ -52,9 +59,12 @@ class StubModels:
                      "change_summary": "stub: unchanged"})
 
 
-def gem(script=None):
+def gem(script=None, chain=None, by_model=None):
+    reset_cooldowns()
     stub = type("C", (), {})()
-    stub.models = StubModels(script)
+    stub.models = StubModels(script, by_model)
+    if chain:
+        return Gemini(model=chain[0], fallbacks=chain[1:], client=stub, sleep=lambda s: None), stub.models
     return Gemini(model="stub", client=stub, sleep=lambda s: None), stub.models
 
 
@@ -79,7 +89,7 @@ def test_repair_loop_is_bounded_and_history_kept():
 
 
 def test_backoff_then_success():
-    g, models = gem(script=[429, 503])
+    g, models = gem(script=[503, 503])
     res = pipeline.Pipeline(COBOL, {"normal.dat": NORMAL}, gemini=g, max_repairs=0).run()
     assert res["error"] is None and res["usage"]["retries"] == 2
     print("  retries:", res["usage"]["retries"], "status:", res["status"])
@@ -97,6 +107,45 @@ def test_non_retryable_fails_fast():
     res = pipeline.Pipeline(COBOL, {"normal.dat": NORMAL}, gemini=g).run()
     assert res["status"] == "failed" and models.calls == 1
     print("  error:", res["error"]["message"][:90])
+
+
+def test_fallback_quota_then_unavailable_then_ok():
+    g, m = gem(chain=["a", "b", "c"], by_model={"a": [429], "b": [404]})
+    u = Usage()
+    g.generate_json("You are a COBOL modernisation analyst", "understand", u)
+    assert m.seen == ["a", "b", "c"] and u.models_used == ["c"] and u.fallbacks == 2, (m.seen, u.as_dict())
+    print("  tried:", m.seen, "| answered:", u.models_used)
+    g.generate_json("You are a COBOL modernisation analyst", "understand", u)  # a, b now cooling down
+    assert m.seen[-1] == "c" and m.seen.count("a") == 1
+    print("  next call skipped cooled-down models:", m.seen[3:])
+
+
+def test_transient_error_retries_same_model_first():
+    g, m = gem(chain=["a", "b"], by_model={"a": [503]})
+    u = Usage()
+    g.generate_json("You are a COBOL modernisation analyst", "understand", u)
+    assert m.seen == ["a", "a"] and u.models_used == ["a"], m.seen
+    print("  tried:", m.seen)
+
+
+def test_all_models_exhausted_is_clear_failure():
+    g, m = gem(chain=["a", "b", "c"], by_model={"a": [429], "b": [429], "c": [429]})
+    try:
+        g.generate_json("x", "translate", Usage())
+    except GeminiFailure as e:
+        assert "All 3" in e.message, e.message
+        print("  error:", e.message)
+    else:
+        raise AssertionError("should fail")
+
+
+def test_bad_key_does_not_fall_back():
+    g, m = gem(chain=["a", "b"], by_model={"a": [403]})
+    try:
+        g.generate_json("x", "translate", Usage())
+    except GeminiFailure as e:
+        assert m.seen == ["a"], m.seen
+        print("  error:", e.message[:80])
 
 
 if __name__ == "__main__":

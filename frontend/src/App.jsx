@@ -92,7 +92,7 @@ export default function App() {
         <h1>ParityLens</h1>
         <span className="muted">COBOL → Python with executable parity checks</span>
         <span className="spacer" />
-        {health && <span className="pill">model: {health.model}</span>}
+        {health && <span className="pill" title={`fallbacks: ${(health.fallback_models || []).join(', ')}`}>model: {health.model} (+{(health.fallback_models || []).length} fallbacks)</span>}
         {health && !health.gemini_key_configured && <span className="pill bad">GEMINI_API_KEY not set</span>}
         {health && !health.cobc && <span className="pill bad">cobc missing</span>}
       </header>
@@ -175,6 +175,7 @@ export default function App() {
             <Stat label="time to parity" value={result.time_to_parity_s != null ? `${result.time_to_parity_s}s` : 'not reached'} bad={result.time_to_parity_s == null} />
             <Stat label="tokens in/out" value={`${result.usage.input_tokens} / ${result.usage.output_tokens}`} />
             <Stat label="est. cost" value={`$${result.usage.est_cost_usd}`} />
+            <Stat label="models used" value={(result.usage.models_used || [result.model]).join(' + ')} bad={(result.usage.fallbacks || 0) > 0} />
           </section>
 
           <section className="sidebyside">

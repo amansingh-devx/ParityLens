@@ -73,7 +73,9 @@ def run_one(method: str, cobol: str, exe: Path) -> dict:
     wall = round(time.perf_counter() - t0, 2)
     sc = score(code or "", exe)
     row = {"run_id": run_id, "timestamp_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-           "method": method, "model": config.GEMINI_MODEL, "status": status,
+           "method": method,
+           # models that actually answered (fallbacks included); configured primary if none answered
+           "model": "+".join(usage.get("models_used") or []) or config.GEMINI_MODEL, "status": status,
            "identical_records": sc["identical"], "total_records": sc["total"], "parity_pct": sc["parity_pct"],
            "attempts": attempts, "wall_time_s": wall, "input_tokens": usage["input_tokens"],
            "output_tokens": usage["output_tokens"], "est_cost_usd": usage["est_cost_usd"],

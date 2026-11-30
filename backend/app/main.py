@@ -21,7 +21,7 @@ JOBS: dict[str, dict] = {}
 
 @app.get("/api/health")
 def health():
-    return {"ok": True, "model": config.GEMINI_MODEL, "cobc": bool(shutil.which("cobc")),
+    return {"ok": True, "model": config.GEMINI_MODEL, "fallback_models": config.GEMINI_FALLBACK_MODELS, "cobc": bool(shutil.which("cobc")),
             "gemini_key_configured": bool(config.GEMINI_API_KEY),
             "access_code_required": bool(config.ACCESS_CODE),
             "max_repair_attempts": config.MAX_REPAIR_ATTEMPTS}
