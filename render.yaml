@@ -1,0 +1,17 @@
+# Render Blueprint: New > Blueprint > pick this repo. Secrets are entered in the Render dashboard.
+services:
+  - type: web
+    name: paritylens
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    plan: free
+    healthCheckPath: /api/health
+    envVars:
+      - key: GEMINI_API_KEY
+        sync: false          # paste in the Render dashboard; never committed
+      - key: ACCESS_CODE
+        sync: false          # code required for live runs on the public site
+      - key: GEMINI_MODEL
+        value: gemini-3.6-flash
+      - key: MAX_REPAIR_ATTEMPTS
+        value: "3"

@@ -1,0 +1,21 @@
+{
+  "total": 40,
+  "identical": 40,
+  "parity_pct": 100.0,
+  "per_file": {
+    "normal.dat": {
+      "identical": 16,
+      "total": 16,
+      "python_rc": 0,
+      "stderr": "",
+      "differing": []
+    },
+    "edge_cases.dat": {
+      "identical": 24,
+      "total": 24,
+      "python_rc": 0,
+      "stderr": "",
+      "differing": []
+    }
+  }
+}

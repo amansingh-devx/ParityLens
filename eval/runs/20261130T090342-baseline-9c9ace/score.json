@@ -1,0 +1,144 @@
+{
+  "total": 40,
+  "identical": 30,
+  "parity_pct": 75.0,
+  "per_file": {
+    "normal.dat": {
+      "identical": 16,
+      "total": 16,
+      "python_rc": 0,
+      "stderr": "",
+      "differing": []
+    },
+    "edge_cases.dat": {
+      "identical": 14,
+      "total": 24,
+      "python_rc": 0,
+      "stderr": "",
+      "differing": [
+        {
+          "index": 14,
+          "kind": "detail",
+          "cobol": "E0000014 RJ NM         0.00         0.00         0.00",
+          "python": "E0000014 RJ LN         0.00         0.00         0.00",
+          "identical": false,
+          "fields": [
+            "reason"
+          ]
+        },
+        {
+          "index": 15,
+          "kind": "detail",
+          "cobol": "E0000015 RJ NM         0.00         0.00         0.00",
+          "python": "E0000015 RJ LN         0.00         0.00         0.00",
+          "identical": false,
+          "fields": [
+            "reason"
+          ]
+        },
+        {
+          "index": 16,
+          "kind": "detail",
+          "cobol": "E0000016 RJ NM         0.00         0.00         0.00",
+          "python": "E0000016 RJ LN         0.00         0.00         0.00",
+          "identical": false,
+          "fields": [
+            "reason"
+          ]
+        },
+        {
+          "index": 18,
+          "kind": "detail",
+          "cobol": "EXTRA    RJ NM         0.00         0.00         0.00",
+          "python": "         RJ LN         0.00         0.00         0.00",
+          "identical": false,
+          "fields": [
+            "cust_id",
+            "reason"
+          ]
+        },
+        {
+          "index": 19,
+          "kind": "detail",
+          "cobol": "         RJ NM         0.00         0.00         0.00",
+          "python": "E0000019 RJ DT         0.00         0.00         0.00",
+          "identical": false,
+          "fields": [
+            "cust_id",
+            "reason"
+          ]
+        },
+        {
+          "index": 20,
+          "kind": "detail",
+          "cobol": "E0000019 RJ DT         0.00         0.00         0.00",
+          "python": "E0000020 OK            0.82         0.00      1000.81",
+          "identical": false,
+          "fields": [
+            "cust_id",
+            "interest",
+            "new_balance",
+            "reason",
+            "status"
+          ]
+        },
+        {
+          "index": 21,
+          "kind": "detail",
+          "cobol": "E0000020 OK            0.82         0.00      1000.81",
+          "python": "E0000021 OK           10.26         0.00     50010.26",
+          "identical": false,
+          "fields": [
+            "cust_id",
+            "interest",
+            "new_balance"
+          ]
+        },
+        {
+          "index": 22,
+          "kind": "detail",
+          "cobol": "E0000021 OK           10.26         0.00     50010.26",
+          "python": "E0000022 OK           -2.47        -5.01     -1008.48",
+          "identical": false,
+          "fields": [
+            "cust_id",
+            "fee",
+            "interest",
+            "new_balance"
+          ]
+        },
+        {
+          "index": 23,
+          "kind": "detail",
+          "cobol": "E0000022 OK           -2.47        -5.01     -1008.48",
+          "python": "TRAILER READ=000022 OK=000008 OV=000002 RJ=000012 INT=          35.28 FEE=          40.02",
+          "identical": false,
+          "fields": [
+            "cust_id",
+            "fee",
+            "interest",
+            "new_balance",
+            "reason",
+            "status",
+            "trailer_fee",
+            "trailer_interest",
+            "trailer_ok",
+            "trailer_ov",
+            "trailer_read",
+            "trailer_rj"
+          ]
+        },
+        {
+          "index": 24,
+          "kind": "trailer",
+          "cobol": "TRAILER READ=000023 OK=000008 OV=000002 RJ=000013 INT=          35.28 FEE=          40.02",
+          "python": null,
+          "identical": false,
+          "fields": [
+            "missing_record"
+          ]
+        }
+      ]
+    }
+  }
+}

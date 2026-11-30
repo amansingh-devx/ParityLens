@@ -1,0 +1,2924 @@
+{
+  "status": "parity",
+  "error": null,
+  "model": "gemini-3.6-flash",
+  "rules": [
+    {
+      "id": "R1",
+      "title": "Input Record Validation and Rejection Criteria",
+      "description": "Validates record format and data types before processing. Assigns reason code 'LN' for record length file status ('04' or '06'), 'NM' if balance, rate, or days are non-numeric, 'AT' if account type is not 'S' (Savings), 'C' (Checking), or 'L' (Loan), and 'DT' if open date is non-numeric. Any validation failure sets status to 'RJ' (Rejected).",
+      "category": "validation",
+      "cobol_lines": [
+        [
+          156,
+          174
+        ]
+      ]
+    },
+    {
+      "id": "R2",
+      "title": "Open Date Calendar and Future Date Validation",
+      "description": "Validates the account opening date (CR-OPEN-DATE-N) for correct calendar range (YYYY >= 1900, MM 1-12, DD within valid days for the month including leap year logic for February). Rejects with 'DT' if invalid. Also ensures open date is not after the run date (20261130), rejecting with 'FD' (Future Date) if violated.",
+      "category": "date",
+      "cobol_lines": [
+        [
+          175,
+          187
+        ],
+        [
+          189,
+          202
+        ],
+        [
+          204,
+          212
+        ]
+      ]
+    },
+    {
+      "id": "R3",
+      "title": "Savings Account High-Balance Rate Bonus",
+      "description": "Calculates the effective interest rate (WS-EFF-RATE) by starting with CR-RATE and adding a bonus of 0.25% (+0.0025) if the account type is Savings ('S') and CR-BALANCE is greater than or equal to 50,000.00.",
+      "category": "money",
+      "cobol_lines": [
+        [
+          214,
+          218
+        ]
+      ]
+    },
+    {
+      "id": "R4",
+      "title": "Daily Rate Calculation Decimal Truncation",
+      "description": "Divides WS-EFF-RATE by 365 to calculate WS-DAILY-RATE (PIC S9V9(8)). The calculation intentionally truncates to 8 decimal places without using the ROUNDED clause.",
+      "category": "rounding",
+      "cobol_lines": [
+        [
+          219,
+          220
+        ]
+      ]
+    },
+    {
+      "id": "R5",
+      "title": "Interest and Overdraft Charge Calculation",
+      "description": "Calculates monthly interest into WS-INTEREST (PIC S9(7)V99) with ROUNDED. For negative balance Checking accounts ('C'), applies a flat 1.5% overdraft charge (CR-BALANCE * 0.015). For all other accounts, calculates interest as CR-BALANCE * WS-DAILY-RATE * CR-DAYS. Triggers ON SIZE ERROR handling on overflow.",
+      "category": "money",
+      "cobol_lines": [
+        [
+          221,
+          233
+        ]
+      ]
+    },
+    {
+      "id": "R6",
+      "title": "Account Fee Calculation and Loyalty Waiver",
+      "description": "Determines monthly fees (WS-FEE): $25.00 for overdrawn Checking accounts (balance < 0), $2.50 for Checking accounts with balance < $1,000.00, and 0.5% ROUNDED of balance for Loan accounts ('L'). Waives all fees (sets WS-FEE to zero) if the account open date is on or before the loyalty cutoff date 20161130 (10+ years old).",
+      "category": "money",
+      "cobol_lines": [
+        [
+          239,
+          253
+        ]
+      ]
+    },
+    {
+      "id": "R7",
+      "title": "New Balance Calculation by Account Type",
+      "description": "Computes updated balance in WS-NEW-BAL (PIC S9(7)V99). For Loan accounts ('L'), adds interest and fees to balance (CR-BALANCE + WS-INTEREST + WS-FEE). For Savings and Checking accounts, adds interest and subtracts fees (CR-BALANCE + WS-INTEREST - WS-FEE). Triggers ON SIZE ERROR handling on overflow.",
+      "category": "money",
+      "cobol_lines": [
+        [
+          255,
+          266
+        ]
+      ]
+    },
+    {
+      "id": "R8",
+      "title": "Numeric Overflow Size Error Handling",
+      "description": "Catches numeric overflow during interest or balance COMPUTE statements, executing 4900-SIZE-ERROR to set status to 'OV' and reason to 'SZ'. For overflow records, interest and fee detail values are set to zero and new balance is set to original balance.",
+      "category": "error",
+      "cobol_lines": [
+        [
+          235,
+          237
+        ],
+        [
+          280,
+          283
+        ]
+      ]
+    },
+    {
+      "id": "R9",
+      "title": "File I/O Error Status Handling",
+      "description": "Handles file status returns. OPEN failures set RETURN-CODE to 12 and terminate program execution. File READ status other than '00', '04', or '06' logs an error message, sets RETURN-CODE to 16, and forces END-OF-FILE to stop processing.",
+      "category": "io",
+      "cobol_lines": [
+        [
+          107,
+          121
+        ],
+        [
+          123,
+          136
+        ]
+      ]
+    }
+  ],
+  "edge_cases": [
+    {
+      "record": "C0000006L+0000025000010020200101030",
+      "targets": "rounding",
+      "why": "Loan fee calculation 25.00 * 0.005 = 0.125 tests half-even vs half-up rounding tie."
+    },
+    {
+      "record": "C0000007C-0000500000000020200101030",
+      "targets": "sign",
+      "why": "Negative balance on checking account triggers overdraft rate and flat fee with signed math."
+    },
+    {
+      "record": "C0000008S+9999999990999920210101365",
+      "targets": "overflow",
+      "why": "Maximum balance with high rate and days causes balance overflow triggering ON SIZE ERROR."
+    },
+    {
+      "record": "C0000009S+0001000000010020200229030",
+      "targets": "date",
+      "why": "Valid leap year date 2020-02-29 should pass date validation."
+    },
+    {
+      "record": "C0000010S+0001000000010020190229030",
+      "targets": "date",
+      "why": "Feb 29 on non-leap year 2019 rejected with date error DT."
+    },
+    {
+      "record": "C0000011S+0001000000010019000229030",
+      "targets": "date",
+      "why": "Feb 29 on century non-leap year 1900 rejected with date error DT."
+    },
+    {
+      "record": "C0000012S+0001000000010020000229030",
+      "targets": "date",
+      "why": "Feb 29 on 400-year leap year 2000 validated successfully."
+    },
+    {
+      "record": "C0000013S+0001000000010020270101030",
+      "targets": "date",
+      "why": "Open date in future (2027-01-01 > 2026-11-30) rejected with future date error FD."
+    },
+    {
+      "record": "C0000014X+0001000000010020200101030",
+      "targets": "bad_record",
+      "why": "Invalid account type 'X' rejected with account type error AT."
+    },
+    {
+      "record": "C0000015S+00010A0000010020200101030",
+      "targets": "bad_record",
+      "why": "Non-numeric characters in balance field rejected with numeric error NM."
+    },
+    {
+      "record": "C0000016S+000100000001XX20200101030",
+      "targets": "bad_record",
+      "why": "Non-numeric characters in interest rate field rejected with NM."
+    },
+    {
+      "record": "C0000017S+0050000000035020180101030",
+      "targets": "truncation",
+      "why": "Savings tier bonus rate division WS-EFF-RATE / 365 truncated to 8 decimal places without ROUNDED."
+    },
+    {
+      "record": "C0000018C+0000500000010020161130030",
+      "targets": "date",
+      "why": "Account opened exactly on loyalty cutoff date 2016-11-30 qualifies for fee waiver."
+    }
+  ],
+  "attempts": [
+    {
+      "n": 1,
+      "kind": "translate",
+      "code": "import sys\nfrom decimal import Decimal, ROUND_HALF_UP, ROUND_DOWN\n\n# Global counters and totals matching COBOL WORKING-STORAGE\nws_cnt_read = 0\nws_cnt_ok = 0\nws_cnt_ov = 0\nws_cnt_rj = 0\nws_tot_interest = Decimal('0.00')\nws_tot_fees = Decimal('0.00')\n\nWS_RUN_DATE = 20261130\nWS_LOYALTY_CUTOFF = 20161130\n\ndef format_cobol_minus(val: Decimal, int_places: int) -> str:\n    \"\"\"Formats a Decimal value matching COBOL PIC -(int_places)9.99 pattern.\"\"\"\n    is_neg = val < 0\n    abs_val = abs(val).quantize(Decimal('0.01'))\n    s = f\"{abs_val:.2f}\"\n    int_str, frac_str = s.split('.')\n    num_str = f\"-{int_str}\" if is_neg else int_str\n    total_int_width = int_places + 1\n    formatted_int = num_str.rjust(total_int_width)\n    return f\"{formatted_int}.{frac_str}\"\n\n# COBOL 204-212: 3400-CHECK-LEAP\ndef check_leap(open_yyyy: int) -> str:\n    ws_leap = \"N\"\n    if open_yyyy % 4 == 0:\n        ws_leap = \"Y\"\n        if open_yyyy % 100 == 0 and open_yyyy % 400 != 0:\n            ws_leap = \"N\"\n    return ws_leap\n\n# COBOL 189-202: 3300-DAYS-IN-MONTH\ndef days_in_month(open_mm: int, open_yyyy: int) -> int:\n    if open_mm == 2:\n        ws_leap = check_leap(open_yyyy)\n        return 29 if ws_leap == \"Y\" else 28\n    elif open_mm in (4, 6, 9, 11):\n        return 30\n    else:\n        return 31\n\n# COBOL 175-187: 3200-VALIDATE-DATE\ndef validate_date(open_yyyy: int, open_mm: int, open_dd: int, open_date_n: int) -> str:\n    if open_yyyy < 1900 or open_mm < 1 or open_mm > 12:\n        return \"DT\"\n    dim = days_in_month(open_mm, open_yyyy)\n    if open_dd < 1 or open_dd > dim:\n        return \"DT\"\n    if open_date_n > WS_RUN_DATE:\n        return \"FD\"\n    return \"  \"\n\n# COBOL 156-174: 3100-VALIDATE-RECORD\ndef validate_record(rec_str: str, in_status: str) -> tuple[str, str, Decimal, Decimal, int, int]:\n    ws_reason = \"  \"\n    balance = Decimal('0.00')\n    rate = Decimal('0.0000')\n    days = 0\n    open_date_n = 0\n\n    if in_status in (\"04\", \"06\"):\n        ws_reason = \"LN\"\n    else:\n        raw_bal = rec_str[9:19]\n        raw_rate = rec_str[19:24]\n        raw_date = rec_str[24:32]\n        raw_days = rec_str[32:35]\n        acct_type = rec_str[8:9]\n\n        bal_ok = len(raw_bal) == 10 and raw_bal[0] in ('+', '-') and raw_bal[1:].isdigit()\n        rate_ok = len(raw_rate) == 5 and raw_rate.isdigit()\n        days_ok = len(raw_days) == 3 and raw_days.isdigit()\n\n        if not (bal_ok and rate_ok and days_ok):\n            ws_reason = \"NM\"\n        elif acct_type not in (\"S\", \"C\", \"L\"):\n            ws_reason = \"AT\"\n        elif not (len(raw_date) == 8 and raw_date.isdigit()):\n            ws_reason = \"DT\"\n        else:\n            open_yyyy = int(raw_date[0:4])\n            open_mm = int(raw_date[4:6])\n            open_dd = int(raw_date[6:8])\n            open_date_n = int(raw_date)\n            ws_reason = validate_date(open_yyyy, open_mm, open_dd, open_date_n)\n\n            balance = Decimal(raw_bal[0] + raw_bal[1:8] + '.' + raw_bal[8:10])\n            rate = Decimal('0.' + raw_rate)\n            days = int(raw_days)\n\n    rec_status = \"RJ\" if ws_reason != \"  \" else \"OK\"\n    return rec_status, ws_reason, balance, rate, days, open_date_n\n\n# COBOL 235-237: 4900-SIZE-ERROR\ndef size_error() -> tuple[str, str]:\n    return \"OV\", \"SZ\"\n\n# COBOL 214-233: 4000-CALC-INTEREST\ndef calc_interest(cr_rate: Decimal, cr_acct_type: str, cr_balance: Decimal, cr_days: int) -> tuple[str, str, Decimal]:\n    ws_eff_rate = cr_rate\n    if cr_acct_type == \"S\" and cr_balance >= Decimal('50000.00'):\n        ws_eff_rate += Decimal('0.0025')\n\n    ws_daily_rate = (ws_eff_rate / Decimal('365')).quantize(Decimal('0.00000001'), rounding=ROUND_DOWN)\n\n    if cr_acct_type == \"C\" and cr_balance < 0:\n        interest = (cr_balance * Decimal('0.015')).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)\n    else:\n        interest = (cr_balance * ws_daily_rate * Decimal(cr_days)).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)\n\n    if abs(interest) > Decimal('9999999.99'):\n        status, reason = size_error()\n        return status, reason, Decimal('0.00')\n\n    return \"OK\", \"  \", interest\n\n# COBOL 239-253: 5000-CALC-FEES\ndef calc_fees(cr_acct_type: str, cr_balance: Decimal, cr_open_date_n: int) -> Decimal:\n    if cr_acct_type == \"C\" and cr_balance < 0:\n        ws_fee = Decimal('25.00')\n    elif cr_acct_type == \"C\" and cr_balance < Decimal('1000.00'):\n        ws_fee = Decimal('2.50')\n    elif cr_acct_type == \"L\":\n        ws_fee = (cr_balance * Decimal('0.005')).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)\n    else:\n        ws_fee = Decimal('0.00')\n\n    if cr_open_date_n <= WS_LOYALTY_CUTOFF:\n        ws_fee = Decimal('0.00')\n\n    return ws_fee\n\n# COBOL 255-266: 6000-UPDATE-BALANCE\ndef update_balance(cr_acct_type: str, cr_balance: Decimal, ws_interest: Decimal, ws_fee: Decimal) -> tuple[str, str, Decimal]:\n    if cr_acct_type == \"L\":\n        ws_new_bal = cr_balance + ws_interest + ws_fee\n    else:\n        ws_new_bal = cr_balance + ws_interest - ws_fee\n\n    if abs(ws_new_bal) > Decimal('9999999.99'):\n        status, reason = size_error()\n        return status, reason, Decimal('0.00')\n\n    return \"OK\", \"  \", ws_new_bal\n\n# COBOL 268-288: 7000-WRITE-DETAIL\ndef write_detail(cust_id: str, status: str, reason: str, balance: Decimal, interest: Decimal, fee: Decimal, new_bal: Decimal) -> str:\n    global ws_cnt_ok, ws_cnt_ov, ws_cnt_rj, ws_tot_interest, ws_tot_fees\n    dl_cust_id = cust_id.ljust(8)[:8]\n    dl_status = status.ljust(2)[:2]\n    dl_reason = reason.ljust(2)[:2]\n\n    if status == \"OK\":\n        ws_cnt_ok += 1\n        ws_tot_interest += interest\n        ws_tot_fees += fee\n        dl_interest = format_cobol_minus(interest, 8)\n        dl_fee = format_cobol_minus(fee, 8)\n        dl_new_bal = format_cobol_minus(new_bal, 8)\n    elif status == \"OV\":\n        ws_cnt_ov += 1\n        dl_interest = format_cobol_minus(Decimal('0.00'), 8)\n        dl_fee = format_cobol_minus(Decimal('0.00'), 8)\n        dl_new_bal = format_cobol_minus(balance, 8)\n    else:\n        ws_cnt_rj += 1\n        dl_interest = format_cobol_minus(Decimal('0.00'), 8)\n        dl_fee = format_cobol_minus(Decimal('0.00'), 8)\n        dl_new_bal = format_cobol_minus(Decimal('0.00'), 8)\n\n    line = f\"{dl_cust_id} {dl_status} {dl_reason} {dl_interest} {dl_fee} {dl_new_bal}\"\n    return line.rstrip(' ') + '\\n'\n\n# COBOL 138-152: 3000-PROCESS-RECORD\ndef process_record(line_str: str, in_status: str) -> str:\n    rec_str = line_str[:35].ljust(35)\n    cust_id = rec_str[0:8]\n    acct_type = rec_str[8:9]\n\n    rec_status, reason, balance, rate, days, open_date_n = validate_record(rec_str, in_status)\n    interest = Decimal('0.00')\n    fee = Decimal('0.00')\n    new_bal = Decimal('0.00')\n\n    if rec_status == \"OK\":\n        rec_status, reason, interest = calc_interest(rate, acct_type, balance, days)\n    if rec_status == \"OK\":\n        fee = calc_fees(acct_type, balance, open_date_n)\n    if rec_status == \"OK\":\n        rec_status, reason, new_bal = update_balance(acct_type, balance, interest, fee)\n\n    return write_detail(cust_id, rec_status, reason, balance, interest, fee, new_bal)\n\n# COBOL 290-297: 8000-WRITE-TRAILER\ndef write_trailer() -> str:\n    tl_read = f\"{ws_cnt_read:06d}\"\n    tl_ok = f\"{ws_cnt_ok:06d}\"\n    tl_ov = f\"{ws_cnt_ov:06d}\"\n    tl_rj = f\"{ws_cnt_rj:06d}\"\n    tl_int = format_cobol_minus(ws_tot_interest, 11)\n    tl_fee = format_cobol_minus(ws_tot_fees, 11)\n    line = f\"TRAILER READ={tl_read} OK={tl_ok} OV={tl_ov} RJ={tl_rj} INT={tl_int} FEE={tl_fee}\"\n    return line.rstrip(' ') + '\\n'\n\n# COBOL 106-121: 1000-OPEN-FILES\ndef open_files(input_path: str, output_path: str):\n    try:\n        infile = open(input_path, 'r', newline='')\n    except Exception:\n        print(\"INTCALC: CANNOT OPEN INPUT, STATUS=35\")\n        sys.exit(12)\n\n    try:\n        outfile = open(output_path, 'w', newline='')\n    except Exception:\n        print(\"INTCALC: CANNOT OPEN OUTPUT, STATUS=30\")\n        infile.close()\n        sys.exit(12)\n\n    return infile, outfile\n\n# COBOL 299-301: 9000-CLOSE-FILES\ndef close_files(infile, outfile):\n    infile.close()\n    outfile.close()\n\n# COBOL 123-136: 2000-READ-CUST\ndef read_cust(infile):\n    global ws_cnt_read\n    line = infile.readline()\n    if not line:\n        return None, \"EOF\"\n    raw_line = line.rstrip('\\r\\n')\n    in_status = \"00\" if len(raw_line) == 35 else \"04\"\n    ws_cnt_read += 1\n    return raw_line, in_status\n\n# COBOL 095-104: 0000-MAIN\ndef main():\n    if len(sys.argv) < 3:\n        sys.exit(1)\n    input_path = sys.argv[1]\n    output_path = sys.argv[2]\n\n    infile, outfile = open_files(input_path, output_path)\n\n    raw_line, status = read_cust(infile)\n    while status != \"EOF\":\n        out_line = process_record(raw_line, status)\n        outfile.write(out_line)\n        raw_line, status = read_cust(infile)\n\n    trailer = write_trailer()\n    outfile.write(trailer)\n    close_files(infile, outfile)\n\nif __name__ == '__main__':\n    main()\n",
+      "functions": [
+        {
+          "name": "main",
+          "cobol_lines": [
+            [
+              95,
+              104
+            ]
+          ],
+          "output_fields": [
+            "cust_id",
+            "status",
+            "reason",
+            "interest",
+            "fee",
+            "new_balance",
+            "trailer_read",
+            "trailer_ok",
+            "trailer_ov",
+            "trailer_rj",
+            "trailer_interest",
+            "trailer_fee"
+          ],
+          "summary": "Main entry point driving file opening, record processing loop, trailer generation, and cleanup."
+        },
+        {
+          "name": "open_files",
+          "cobol_lines": [
+            [
+              106,
+              121
+            ]
+          ],
+          "output_fields": [],
+          "summary": "Opens input and output files, setting return codes and terminating on failure."
+        },
+        {
+          "name": "read_cust",
+          "cobol_lines": [
+            [
+              123,
+              136
+            ]
+          ],
+          "output_fields": [
+            "trailer_read"
+          ],
+          "summary": "Reads a record line from the input file and updates the record read counter and file status."
+        },
+        {
+          "name": "process_record",
+          "cobol_lines": [
+            [
+              138,
+              152
+            ]
+          ],
+          "output_fields": [
+            "cust_id",
+            "status",
+            "reason",
+            "interest",
+            "fee",
+            "new_balance",
+            "trailer_ok",
+            "trailer_ov",
+            "trailer_rj",
+            "trailer_interest",
+            "trailer_fee"
+          ],
+          "summary": "Coordinates validation, interest, fee, and balance updates for a single input record."
+        },
+        {
+          "name": "validate_record",
+          "cobol_lines": [
+            [
+              156,
+              174
+            ]
+          ],
+          "output_fields": [
+            "status",
+            "reason"
+          ],
+          "summary": "Validates input record fields for numeric correctness, line length, and account type validity."
+        },
+        {
+          "name": "validate_date",
+          "cobol_lines": [
+            [
+              175,
+              187
+            ]
+          ],
+          "output_fields": [
+            "reason"
+          ],
+          "summary": "Checks calendar validity and ensures open date is not after the run date."
+        },
+        {
+          "name": "days_in_month",
+          "cobol_lines": [
+            [
+              189,
+              202
+            ]
+          ],
+          "output_fields": [],
+          "summary": "Returns number of days in a month considering leap year rules."
+        },
+        {
+          "name": "check_leap",
+          "cobol_lines": [
+            [
+              204,
+              212
+            ]
+          ],
+          "output_fields": [],
+          "summary": "Determines whether a given year is a leap year."
+        },
+        {
+          "name": "calc_interest",
+          "cobol_lines": [
+            [
+              214,
+              233
+            ]
+          ],
+          "output_fields": [
+            "status",
+            "reason",
+            "interest"
+          ],
+          "summary": "Calculates monthly interest or overdraft charges based on account type, balance, and days."
+        },
+        {
+          "name": "size_error",
+          "cobol_lines": [
+            [
+              235,
+              237
+            ]
+          ],
+          "output_fields": [
+            "status",
+            "reason"
+          ],
+          "summary": "Sets record status to OV and reason to SZ upon numeric overflow."
+        },
+        {
+          "name": "calc_fees",
+          "cobol_lines": [
+            [
+              239,
+              253
+            ]
+          ],
+          "output_fields": [
+            "fee"
+          ],
+          "summary": "Calculates monthly account fees, waiving fees for loyalty accounts over 10 years old."
+        },
+        {
+          "name": "update_balance",
+          "cobol_lines": [
+            [
+              255,
+              266
+            ]
+          ],
+          "output_fields": [
+            "status",
+            "reason",
+            "new_balance"
+          ],
+          "summary": "Computes updated account balance based on interest and fees by account type."
+        },
+        {
+          "name": "write_detail",
+          "cobol_lines": [
+            [
+              268,
+              288
+            ]
+          ],
+          "output_fields": [
+            "cust_id",
+            "status",
+            "reason",
+            "interest",
+            "fee",
+            "new_balance",
+            "trailer_ok",
+            "trailer_ov",
+            "trailer_rj",
+            "trailer_interest",
+            "trailer_fee"
+          ],
+          "summary": "Formats detail output record and updates running counters and summary totals."
+        },
+        {
+          "name": "write_trailer",
+          "cobol_lines": [
+            [
+              290,
+              297
+            ]
+          ],
+          "output_fields": [
+            "trailer_read",
+            "trailer_ok",
+            "trailer_ov",
+            "trailer_rj",
+            "trailer_interest",
+            "trailer_fee"
+          ],
+          "summary": "Formats and writes the final summary trailer line."
+        },
+        {
+          "name": "close_files",
+          "cobol_lines": [
+            [
+              299,
+              301
+            ]
+          ],
+          "output_fields": [],
+          "summary": "Closes open input and output file handles."
+        }
+      ],
+      "change_summary": "",
+      "total": 54,
+      "identical": 22,
+      "parity_pct": 40.74,
+      "reports": {
+        "normal.dat": {
+          "total": 16,
+          "identical": 2,
+          "parity_pct": 12.5,
+          "records": [
+            {
+              "index": 1,
+              "kind": "detail",
+              "cobol": "C0000001 OK           35.96         0.00     12535.96",
+              "python": "C0000001 OK            3.59         0.00     12503.59",
+              "identical": false,
+              "fields": [
+                "interest",
+                "new_balance"
+              ]
+            },
+            {
+              "index": 2,
+              "kind": "detail",
+              "cobol": "C0000002 OK          286.63         0.00     75286.63",
+              "python": "C0000002 OK           42.99         0.00     75042.99",
+              "identical": false,
+              "fields": [
+                "interest",
+                "new_balance"
+              ]
+            },
+            {
+              "index": 3,
+              "kind": "detail",
+              "cobol": "C0000003 OK            0.70         2.50       848.20",
+              "python": "C0000003 OK            0.07         2.50       847.57",
+              "identical": false,
+              "fields": [
+                "interest",
+                "new_balance"
+              ]
+            },
+            {
+              "index": 4,
+              "kind": "detail",
+              "cobol": "C0000004 OK            4.26         0.00      3461.04",
+              "python": "C0000004 OK            0.43         0.00      3457.21",
+              "identical": false,
+              "fields": [
+                "interest",
+                "new_balance"
+              ]
+            },
+            {
+              "index": 5,
+              "kind": "detail",
+              "cobol": "C0000005 OK           -1.85        25.00      -150.30",
+              "python": "C0000005 OK           -1.85        25.00      -150.30",
+              "identical": true,
+              "fields": []
+            },
+            {
+              "index": 6,
+              "kind": "detail",
+              "cobol": "C0000006 OK          143.63       125.00     25268.63",
+              "python": "C0000006 OK           14.36       125.00     25139.36",
+              "identical": false,
+              "fields": [
+                "interest",
+                "new_balance"
+              ]
+            },
+            {
+              "index": 7,
+              "kind": "detail",
+              "cobol": "C0000007 OK          699.41         0.00    150699.91",
+              "python": "C0000007 OK           69.94         0.00    150070.44",
+              "identical": false,
+              "fields": [
+                "interest",
+                "new_balance"
+              ]
+            },
+            {
+              "index": 8,
+              "kind": "detail",
+              "cobol": "C0000008 OK            0.00         0.00         0.00",
+              "python": "C0000008 OK            0.00         0.00         0.00",
+              "identical": true,
+              "fields": []
+            },
+            {
+              "index": 9,
+              "kind": "detail",
+              "cobol": "C0000009 OK           27.50         0.00      1027.49",
+              "python": "C0000009 OK            2.75         0.00      1002.74",
+              "identical": false,
+              "fields": [
+                "interest",
+                "new_balance"
+              ]
+            },
+            {
+              "index": 10,
+              "kind": "detail",
+              "cobol": "C0000010 OK            0.92         0.00      1000.92",
+              "python": "C0000010 OK            0.09         0.00      1000.09",
+              "identical": false,
+              "fields": [
+                "interest",
+                "new_balance"
+              ]
+            },
+            {
+              "index": 11,
+              "kind": "detail",
+              "cobol": "C0000011 OK          164.37         0.00     50164.36",
+              "python": "C0000011 OK           16.42         0.00     50016.41",
+              "identical": false,
+              "fields": [
+                "interest",
+                "new_balance"
+              ]
+            },
+            {
+              "index": 12,
+              "kind": "detail",
+              "cobol": "C0000012 OK           38.05         6.17      1278.78",
+              "python": "C0000012 OK            3.80         6.17      1244.53",
+              "identical": false,
+              "fields": [
+                "interest",
+                "new_balance"
+              ]
+            },
+            {
+              "index": 13,
+              "kind": "detail",
+              "cobol": "C0000013 OK           30.81         0.00     50030.81",
+              "python": "C0000013 OK            3.08         0.00     50003.08",
+              "identical": false,
+              "fields": [
+                "interest",
+                "new_balance"
+              ]
+            },
+            {
+              "index": 14,
+              "kind": "detail",
+              "cobol": "C0000014 OK            1.00         0.00       334.33",
+              "python": "C0000014 OK            0.10         0.00       333.43",
+              "identical": false,
+              "fields": [
+                "interest",
+                "new_balance"
+              ]
+            },
+            {
+              "index": 15,
+              "kind": "detail",
+              "cobol": "C0000015 OK         3061.68      4382.72    883987.61",
+              "python": "C0000015 OK          306.09      4382.72    881232.02",
+              "identical": false,
+              "fields": [
+                "interest",
+                "new_balance"
+              ]
+            },
+            {
+              "index": 16,
+              "kind": "trailer",
+              "cobol": "TRAILER READ=000015 OK=000015 OV=000000 RJ=000000 INT=        4493.07 FEE=        4541.39",
+              "python": "TRAILER READ=000015 OK=000015 OV=000000 RJ=000000 INT=         461.86 FEE=        4541.39",
+              "identical": false,
+              "fields": [
+                "trailer_interest"
+              ]
+            }
+          ],
+          "differing": [
+            {
+              "index": 1,
+              "kind": "detail",
+              "cobol": "C0000001 OK           35.96         0.00     12535.96",
+              "python": "C0000001 OK            3.59         0.00     12503.59",
+              "identical": false,
+              "fields": [
+                "interest",
+                "new_balance"
+              ]
+            },
+            {
+              "index": 2,
+              "kind": "detail",
+              "cobol": "C0000002 OK          286.63         0.00     75286.63",
+              "python": "C0000002 OK           42.99         0.00     75042.99",
+              "identical": false,
+              "fields": [
+                "interest",
+                "new_balance"
+              ]
+            },
+            {
+              "index": 3,
+              "kind": "detail",
+              "cobol": "C0000003 OK            0.70         2.50       848.20",
+              "python": "C0000003 OK            0.07         2.50       847.57",
+              "identical": false,
+              "fields": [
+                "interest",
+                "new_balance"
+              ]
+            },
+            {
+              "index": 4,
+              "kind": "detail",
+              "cobol": "C0000004 OK            4.26         0.00      3461.04",
+              "python": "C0000004 OK            0.43         0.00      3457.21",
+              "identical": false,
+              "fields": [
+                "interest",
+                "new_balance"
+              ]
+            },
+            {
+              "index": 6,
+              "kind": "detail",
+              "cobol": "C0000006 OK          143.63       125.00     25268.63",
+              "python": "C0000006 OK           14.36       125.00     25139.36",
+              "identical": false,
+              "fields": [
+                "interest",
+                "new_balance"
+              ]
+            },
+            {
+              "index": 7,
+              "kind": "detail",
+              "cobol": "C0000007 OK          699.41         0.00    150699.91",
+              "python": "C0000007 OK           69.94         0.00    150070.44",
+              "identical": false,
+              "fields": [
+                "interest",
+                "new_balance"
+              ]
+            },
+            {
+              "index": 9,
+              "kind": "detail",
+              "cobol": "C0000009 OK           27.50         0.00      1027.49",
+              "python": "C0000009 OK            2.75         0.00      1002.74",
+              "identical": false,
+              "fields": [
+                "interest",
+                "new_balance"
+              ]
+            },
+            {
+              "index": 10,
+              "kind": "detail",
+              "cobol": "C0000010 OK            0.92         0.00      1000.92",
+              "python": "C0000010 OK            0.09         0.00      1000.09",
+              "identical": false,
+              "fields": [
+                "interest",
+                "new_balance"
+              ]
+            },
+            {
+              "index": 11,
+              "kind": "detail",
+              "cobol": "C0000011 OK          164.37         0.00     50164.36",
+              "python": "C0000011 OK           16.42         0.00     50016.41",
+              "identical": false,
+              "fields": [
+                "interest",
+                "new_balance"
+              ]
+            },
+            {
+              "index": 12,
+              "kind": "detail",
+              "cobol": "C0000012 OK           38.05         6.17      1278.78",
+              "python": "C0000012 OK            3.80         6.17      1244.53",
+              "identical": false,
+              "fields": [
+                "interest",
+                "new_balance"
+              ]
+            },
+            {
+              "index": 13,
+              "kind": "detail",
+              "cobol": "C0000013 OK           30.81         0.00     50030.81",
+              "python": "C0000013 OK            3.08         0.00     50003.08",
+              "identical": false,
+              "fields": [
+                "interest",
+                "new_balance"
+              ]
+            },
+            {
+              "index": 14,
+              "kind": "detail",
+              "cobol": "C0000014 OK            1.00         0.00       334.33",
+              "python": "C0000014 OK            0.10         0.00       333.43",
+              "identical": false,
+              "fields": [
+                "interest",
+                "new_balance"
+              ]
+            },
+            {
+              "index": 15,
+              "kind": "detail",
+              "cobol": "C0000015 OK         3061.68      4382.72    883987.61",
+              "python": "C0000015 OK          306.09      4382.72    881232.02",
+              "identical": false,
+              "fields": [
+                "interest",
+                "new_balance"
+              ]
+            },
+            {
+              "index": 16,
+              "kind": "trailer",
+              "cobol": "TRAILER READ=000015 OK=000015 OV=000000 RJ=000000 INT=        4493.07 FEE=        4541.39",
+              "python": "TRAILER READ=000015 OK=000015 OV=000000 RJ=000000 INT=         461.86 FEE=        4541.39",
+              "identical": false,
+              "fields": [
+                "trailer_interest"
+              ]
+            }
+          ]
+        },
+        "edge_cases.dat": {
+          "total": 24,
+          "identical": 12,
+          "parity_pct": 50.0,
+          "records": [
+            {
+              "index": 1,
+              "kind": "detail",
+              "cobol": "E0000001 OK            0.00         5.01      1006.01",
+              "python": "E0000001 OK            0.00         5.01      1006.01",
+              "identical": true,
+              "fields": []
+            },
+            {
+              "index": 2,
+              "kind": "detail",
+              "cobol": "E0000002 OK           -0.05        25.00       -28.05",
+              "python": "E0000002 OK           -0.05        25.00       -28.05",
+              "identical": true,
+              "fields": []
+            },
+            {
+              "index": 3,
+              "kind": "detail",
+              "cobol": "E0000003 OK            0.00        15.02      3018.02",
+              "python": "E0000003 OK            0.00        15.02      3018.02",
+              "identical": true,
+              "fields": []
+            },
+            {
+              "index": 4,
+              "kind": "detail",
+              "cobol": "E0000004 OV SZ         0.00         0.00   9999999.99",
+              "python": "E0000004 OV SZ         0.00         0.00   9999999.99",
+              "identical": true,
+              "fields": []
+            },
+            {
+              "index": 5,
+              "kind": "detail",
+              "cobol": "E0000005 OV SZ         0.00         0.00   9999999.99",
+              "python": "E0000005 OV SZ         0.00         0.00   9999999.99",
+              "identical": true,
+              "fields": []
+            },
+            {
+              "index": 6,
+              "kind": "detail",
+              "cobol": "E0000006 OK           -2.05         0.00      -502.05",
+              "python": "E0000006 OK           -0.21         0.00      -500.21",
+              "identical": false,
+              "fields": [
+                "interest",
+                "new_balance"
+              ]
+            },
+            {
+              "index": 7,
+              "kind": "detail",
+              "cobol": "E0000007 RJ DT         0.00         0.00         0.00",
+              "python": "E0000007 RJ DT         0.00         0.00         0.00",
+              "identical": true,
+              "fields": []
+            },
+            {
+              "index": 8,
+              "kind": "detail",
+              "cobol": "E0000008 RJ DT         0.00         0.00         0.00",
+              "python": "E0000008 RJ DT         0.00         0.00         0.00",
+              "identical": true,
+              "fields": []
+            },
+            {
+              "index": 9,
+              "kind": "detail",
+              "cobol": "E0000009 OK           28.77         0.00     10028.77",
+              "python": "E0000009 OK            2.87         0.00     10002.87",
+              "identical": false,
+              "fields": [
+                "interest",
+                "new_balance"
+              ]
+            },
+            {
+              "index": 10,
+              "kind": "detail",
+              "cobol": "E0000010 RJ DT         0.00         0.00         0.00",
+              "python": "E0000010 RJ DT         0.00         0.00         0.00",
+              "identical": true,
+              "fields": []
+            },
+            {
+              "index": 11,
+              "kind": "detail",
+              "cobol": "E0000011 RJ DT         0.00         0.00         0.00",
+              "python": "E0000011 RJ DT         0.00         0.00         0.00",
+              "identical": true,
+              "fields": []
+            },
+            {
+              "index": 12,
+              "kind": "detail",
+              "cobol": "E0000012 RJ FD         0.00         0.00         0.00",
+              "python": "E0000012 RJ FD         0.00         0.00         0.00",
+              "identical": true,
+              "fields": []
+            },
+            {
+              "index": 13,
+              "kind": "detail",
+              "cobol": "E0000013 RJ AT         0.00         0.00         0.00",
+              "python": "E0000013 RJ AT         0.00         0.00         0.00",
+              "identical": true,
+              "fields": []
+            },
+            {
+              "index": 14,
+              "kind": "detail",
+              "cobol": "E0000014 RJ NM         0.00         0.00         0.00",
+              "python": "E0000014 RJ LN         0.00         0.00         0.00",
+              "identical": false,
+              "fields": [
+                "reason"
+              ]
+            },
+            {
+              "index": 15,
+              "kind": "detail",
+              "cobol": "E0000015 RJ NM         0.00         0.00         0.00",
+              "python": "E0000015 RJ LN         0.00         0.00         0.00",
+              "identical": false,
+              "fields": [
+                "reason"
+              ]
+            },
+            {
+              "index": 16,
+              "kind": "detail",
+              "cobol": "E0000016 RJ NM         0.00         0.00         0.00",
+              "python": "E0000016 RJ LN         0.00         0.00         0.00",
+              "identical": false,
+              "fields": [
+                "reason"
+              ]
+            },
+            {
+              "index": 17,
+              "kind": "detail",
+              "cobol": "E0000017 RJ LN         0.00         0.00         0.00",
+              "python": "E0000017 RJ LN         0.00         0.00         0.00",
+              "identical": true,
+              "fields": []
+            },
+            {
+              "index": 18,
+              "kind": "detail",
+              "cobol": "EXTRA    RJ NM         0.00         0.00         0.00",
+              "python": "         RJ LN         0.00         0.00         0.00",
+              "identical": false,
+              "fields": [
+                "cust_id",
+                "reason"
+              ]
+            },
+            {
+              "index": 19,
+              "kind": "detail",
+              "cobol": "         RJ NM         0.00         0.00         0.00",
+              "python": "E0000019 RJ DT         0.00         0.00         0.00",
+              "identical": false,
+              "fields": [
+                "cust_id",
+                "reason"
+              ]
+            },
+            {
+              "index": 20,
+              "kind": "detail",
+              "cobol": "E0000019 RJ DT         0.00         0.00         0.00",
+              "python": "E0000020 OK            0.08         0.00      1000.07",
+              "identical": false,
+              "fields": [
+                "cust_id",
+                "interest",
+                "new_balance",
+                "reason",
+                "status"
+              ]
+            },
+            {
+              "index": 21,
+              "kind": "detail",
+              "cobol": "E0000020 OK            0.82         0.00      1000.81",
+              "python": "E0000021 OK           10.26         0.00     50010.26",
+              "identical": false,
+              "fields": [
+                "cust_id",
+                "interest",
+                "new_balance"
+              ]
+            },
+            {
+              "index": 22,
+              "kind": "detail",
+              "cobol": "E0000021 OK           10.26         0.00     50010.26",
+              "python": "E0000022 OK           -0.25        -5.01     -1006.26",
+              "identical": false,
+              "fields": [
+                "cust_id",
+                "fee",
+                "interest",
+                "new_balance"
+              ]
+            },
+            {
+              "index": 23,
+              "kind": "detail",
+              "cobol": "E0000022 OK           -2.47        -5.01     -1008.48",
+              "python": "TRAILER READ=000022 OK=000008 OV=000002 RJ=000012 INT=          12.70 FEE=          40.02",
+              "identical": false,
+              "fields": [
+                "cust_id",
+                "fee",
+                "interest",
+                "new_balance",
+                "reason",
+                "status",
+                "trailer_fee",
+                "trailer_interest",
+                "trailer_ok",
+                "trailer_ov",
+                "trailer_read",
+                "trailer_rj"
+              ]
+            },
+            {
+              "index": 24,
+              "kind": "trailer",
+              "cobol": "TRAILER READ=000023 OK=000008 OV=000002 RJ=000013 INT=          35.28 FEE=          40.02",
+              "python": null,
+              "identical": false,
+              "fields": [
+                "missing_record"
+              ]
+            }
+          ],
+          "differing": [
+            {
+              "index": 6,
+              "kind": "detail",
+              "cobol": "E0000006 OK           -2.05         0.00      -502.05",
+              "python": "E0000006 OK           -0.21         0.00      -500.21",
+              "identical": false,
+              "fields": [
+                "interest",
+                "new_balance"
+              ]
+            },
+            {
+              "index": 9,
+              "kind": "detail",
+              "cobol": "E0000009 OK           28.77         0.00     10028.77",
+              "python": "E0000009 OK            2.87         0.00     10002.87",
+              "identical": false,
+              "fields": [
+                "interest",
+                "new_balance"
+              ]
+            },
+            {
+              "index": 14,
+              "kind": "detail",
+              "cobol": "E0000014 RJ NM         0.00         0.00         0.00",
+              "python": "E0000014 RJ LN         0.00         0.00         0.00",
+              "identical": false,
+              "fields": [
+                "reason"
+              ]
+            },
+            {
+              "index": 15,
+              "kind": "detail",
+              "cobol": "E0000015 RJ NM         0.00         0.00         0.00",
+              "python": "E0000015 RJ LN         0.00         0.00         0.00",
+              "identical": false,
+              "fields": [
+                "reason"
+              ]
+            },
+            {
+              "index": 16,
+              "kind": "detail",
+              "cobol": "E0000016 RJ NM         0.00         0.00         0.00",
+              "python": "E0000016 RJ LN         0.00         0.00         0.00",
+              "identical": false,
+              "fields": [
+                "reason"
+              ]
+            },
+            {
+              "index": 18,
+              "kind": "detail",
+              "cobol": "EXTRA    RJ NM         0.00         0.00         0.00",
+              "python": "         RJ LN         0.00         0.00         0.00",
+              "identical": false,
+              "fields": [
+                "cust_id",
+                "reason"
+              ]
+            },
+            {
+              "index": 19,
+              "kind": "detail",
+              "cobol": "         RJ NM         0.00         0.00         0.00",
+              "python": "E0000019 RJ DT         0.00         0.00         0.00",
+              "identical": false,
+              "fields": [
+                "cust_id",
+                "reason"
+              ]
+            },
+            {
+              "index": 20,
+              "kind": "detail",
+              "cobol": "E0000019 RJ DT         0.00         0.00         0.00",
+              "python": "E0000020 OK            0.08         0.00      1000.07",
+              "identical": false,
+              "fields": [
+                "cust_id",
+                "interest",
+                "new_balance",
+                "reason",
+                "status"
+              ]
+            },
+            {
+              "index": 21,
+              "kind": "detail",
+              "cobol": "E0000020 OK            0.82         0.00      1000.81",
+              "python": "E0000021 OK           10.26         0.00     50010.26",
+              "identical": false,
+              "fields": [
+                "cust_id",
+                "interest",
+                "new_balance"
+              ]
+            },
+            {
+              "index": 22,
+              "kind": "detail",
+              "cobol": "E0000021 OK           10.26         0.00     50010.26",
+              "python": "E0000022 OK           -0.25        -5.01     -1006.26",
+              "identical": false,
+              "fields": [
+                "cust_id",
+                "fee",
+                "interest",
+                "new_balance"
+              ]
+            },
+            {
+              "index": 23,
+              "kind": "detail",
+              "cobol": "E0000022 OK           -2.47        -5.01     -1008.48",
+              "python": "TRAILER READ=000022 OK=000008 OV=000002 RJ=000012 INT=          12.70 FEE=          40.02",
+              "identical": false,
+              "fields": [
+                "cust_id",
+                "fee",
+                "interest",
+                "new_balance",
+                "reason",
+                "status",
+                "trailer_fee",
+                "trailer_interest",
+                "trailer_ok",
+                "trailer_ov",
+                "trailer_read",
+                "trailer_rj"
+              ]
+            },
+            {
+              "index": 24,
+              "kind": "trailer",
+              "cobol": "TRAILER READ=000023 OK=000008 OV=000002 RJ=000013 INT=          35.28 FEE=          40.02",
+              "python": null,
+              "identical": false,
+              "fields": [
+                "missing_record"
+              ]
+            }
+          ]
+        },
+        "gemini_edge_cases.dat": {
+          "total": 14,
+          "identical": 8,
+          "parity_pct": 57.14,
+          "records": [
+            {
+              "index": 1,
+              "kind": "detail",
+              "cobol": "C0000006 OK            0.02         0.13        25.15",
+              "python": "C0000006 OK            0.00         0.13        25.13",
+              "identical": false,
+              "fields": [
+                "interest",
+                "new_balance"
+              ]
+            },
+            {
+              "index": 2,
+              "kind": "detail",
+              "cobol": "C0000007 OK           -7.50        25.00      -532.50",
+              "python": "C0000007 OK           -7.50        25.00      -532.50",
+              "identical": true,
+              "fields": []
+            },
+            {
+              "index": 3,
+              "kind": "detail",
+              "cobol": "C0000008 OV SZ         0.00         0.00   9999999.99",
+              "python": "C0000008 OV SZ         0.00         0.00   9999999.99",
+              "identical": true,
+              "fields": []
+            },
+            {
+              "index": 4,
+              "kind": "detail",
+              "cobol": "C0000009 OK            0.82         0.00      1000.82",
+              "python": "C0000009 OK            0.08         0.00      1000.08",
+              "identical": false,
+              "fields": [
+                "interest",
+                "new_balance"
+              ]
+            },
+            {
+              "index": 5,
+              "kind": "detail",
+              "cobol": "C0000010 RJ DT         0.00         0.00         0.00",
+              "python": "C0000010 RJ DT         0.00         0.00         0.00",
+              "identical": true,
+              "fields": []
+            },
+            {
+              "index": 6,
+              "kind": "detail",
+              "cobol": "C0000011 RJ DT         0.00         0.00         0.00",
+              "python": "C0000011 RJ DT         0.00         0.00         0.00",
+              "identical": true,
+              "fields": []
+            },
+            {
+              "index": 7,
+              "kind": "detail",
+              "cobol": "C0000012 OK            0.82         0.00      1000.82",
+              "python": "C0000012 OK            0.08         0.00      1000.08",
+              "identical": false,
+              "fields": [
+                "interest",
+                "new_balance"
+              ]
+            },
+            {
+              "index": 8,
+              "kind": "detail",
+              "cobol": "C0000013 RJ FD         0.00         0.00         0.00",
+              "python": "C0000013 RJ FD         0.00         0.00         0.00",
+              "identical": true,
+              "fields": []
+            },
+            {
+              "index": 9,
+              "kind": "detail",
+              "cobol": "C0000014 RJ AT         0.00         0.00         0.00",
+              "python": "C0000014 RJ AT         0.00         0.00         0.00",
+              "identical": true,
+              "fields": []
+            },
+            {
+              "index": 10,
+              "kind": "detail",
+              "cobol": "C0000015 RJ NM         0.00         0.00         0.00",
+              "python": "C0000015 RJ NM         0.00         0.00         0.00",
+              "identical": true,
+              "fields": []
+            },
+            {
+              "index": 11,
+              "kind": "detail",
+              "cobol": "C0000016 RJ NM         0.00         0.00         0.00",
+              "python": "C0000016 RJ NM         0.00         0.00         0.00",
+              "identical": true,
+              "fields": []
+            },
+            {
+              "index": 12,
+              "kind": "detail",
+              "cobol": "C0000017 OK          154.10         0.00     50154.10",
+              "python": "C0000017 OK           24.65         0.00     50024.65",
+              "identical": false,
+              "fields": [
+                "interest",
+                "new_balance"
+              ]
+            },
+            {
+              "index": 13,
+              "kind": "detail",
+              "cobol": "C0000018 OK            0.41         0.00       500.41",
+              "python": "C0000018 OK            0.04         0.00       500.04",
+              "identical": false,
+              "fields": [
+                "interest",
+                "new_balance"
+              ]
+            },
+            {
+              "index": 14,
+              "kind": "trailer",
+              "cobol": "TRAILER READ=000013 OK=000006 OV=000001 RJ=000006 INT=         148.67 FEE=          25.13",
+              "python": "TRAILER READ=000013 OK=000006 OV=000001 RJ=000006 INT=          17.35 FEE=          25.13",
+              "identical": false,
+              "fields": [
+                "trailer_interest"
+              ]
+            }
+          ],
+          "differing": [
+            {
+              "index": 1,
+              "kind": "detail",
+              "cobol": "C0000006 OK            0.02         0.13        25.15",
+              "python": "C0000006 OK            0.00         0.13        25.13",
+              "identical": false,
+              "fields": [
+                "interest",
+                "new_balance"
+              ]
+            },
+            {
+              "index": 4,
+              "kind": "detail",
+              "cobol": "C0000009 OK            0.82         0.00      1000.82",
+              "python": "C0000009 OK            0.08         0.00      1000.08",
+              "identical": false,
+              "fields": [
+                "interest",
+                "new_balance"
+              ]
+            },
+            {
+              "index": 7,
+              "kind": "detail",
+              "cobol": "C0000012 OK            0.82         0.00      1000.82",
+              "python": "C0000012 OK            0.08         0.00      1000.08",
+              "identical": false,
+              "fields": [
+                "interest",
+                "new_balance"
+              ]
+            },
+            {
+              "index": 12,
+              "kind": "detail",
+              "cobol": "C0000017 OK          154.10         0.00     50154.10",
+              "python": "C0000017 OK           24.65         0.00     50024.65",
+              "identical": false,
+              "fields": [
+                "interest",
+                "new_balance"
+              ]
+            },
+            {
+              "index": 13,
+              "kind": "detail",
+              "cobol": "C0000018 OK            0.41         0.00       500.41",
+              "python": "C0000018 OK            0.04         0.00       500.04",
+              "identical": false,
+              "fields": [
+                "interest",
+                "new_balance"
+              ]
+            },
+            {
+              "index": 14,
+              "kind": "trailer",
+              "cobol": "TRAILER READ=000013 OK=000006 OV=000001 RJ=000006 INT=         148.67 FEE=          25.13",
+              "python": "TRAILER READ=000013 OK=000006 OV=000001 RJ=000006 INT=          17.35 FEE=          25.13",
+              "identical": false,
+              "fields": [
+                "trailer_interest"
+              ]
+            }
+          ]
+        }
+      },
+      "implicated": {
+        "main": [
+          "normal.dat#1",
+          "normal.dat#2",
+          "normal.dat#3",
+          "normal.dat#4",
+          "normal.dat#6",
+          "normal.dat#7",
+          "normal.dat#9",
+          "normal.dat#10",
+          "normal.dat#11",
+          "normal.dat#12",
+          "normal.dat#13",
+          "normal.dat#14",
+          "normal.dat#15",
+          "normal.dat#16",
+          "edge_cases.dat#6",
+          "edge_cases.dat#9",
+          "edge_cases.dat#14",
+          "edge_cases.dat#15",
+          "edge_cases.dat#16",
+          "edge_cases.dat#18",
+          "edge_cases.dat#19",
+          "edge_cases.dat#20",
+          "edge_cases.dat#21",
+          "edge_cases.dat#22",
+          "edge_cases.dat#23",
+          "gemini_edge_cases.dat#1",
+          "gemini_edge_cases.dat#4",
+          "gemini_edge_cases.dat#7",
+          "gemini_edge_cases.dat#12",
+          "gemini_edge_cases.dat#13",
+          "gemini_edge_cases.dat#14"
+        ],
+        "process_record": [
+          "normal.dat#1",
+          "normal.dat#2",
+          "normal.dat#3",
+          "normal.dat#4",
+          "normal.dat#6",
+          "normal.dat#7",
+          "normal.dat#9",
+          "normal.dat#10",
+          "normal.dat#11",
+          "normal.dat#12",
+          "normal.dat#13",
+          "normal.dat#14",
+          "normal.dat#15",
+          "normal.dat#16",
+          "edge_cases.dat#6",
+          "edge_cases.dat#9",
+          "edge_cases.dat#14",
+          "edge_cases.dat#15",
+          "edge_cases.dat#16",
+          "edge_cases.dat#18",
+          "edge_cases.dat#19",
+          "edge_cases.dat#20",
+          "edge_cases.dat#21",
+          "edge_cases.dat#22",
+          "edge_cases.dat#23",
+          "gemini_edge_cases.dat#1",
+          "gemini_edge_cases.dat#4",
+          "gemini_edge_cases.dat#7",
+          "gemini_edge_cases.dat#12",
+          "gemini_edge_cases.dat#13",
+          "gemini_edge_cases.dat#14"
+        ],
+        "calc_interest": [
+          "normal.dat#1",
+          "normal.dat#2",
+          "normal.dat#3",
+          "normal.dat#4",
+          "normal.dat#6",
+          "normal.dat#7",
+          "normal.dat#9",
+          "normal.dat#10",
+          "normal.dat#11",
+          "normal.dat#12",
+          "normal.dat#13",
+          "normal.dat#14",
+          "normal.dat#15",
+          "edge_cases.dat#6",
+          "edge_cases.dat#9",
+          "edge_cases.dat#14",
+          "edge_cases.dat#15",
+          "edge_cases.dat#16",
+          "edge_cases.dat#18",
+          "edge_cases.dat#19",
+          "edge_cases.dat#20",
+          "edge_cases.dat#21",
+          "edge_cases.dat#22",
+          "edge_cases.dat#23",
+          "gemini_edge_cases.dat#1",
+          "gemini_edge_cases.dat#4",
+          "gemini_edge_cases.dat#7",
+          "gemini_edge_cases.dat#12",
+          "gemini_edge_cases.dat#13"
+        ],
+        "update_balance": [
+          "normal.dat#1",
+          "normal.dat#2",
+          "normal.dat#3",
+          "normal.dat#4",
+          "normal.dat#6",
+          "normal.dat#7",
+          "normal.dat#9",
+          "normal.dat#10",
+          "normal.dat#11",
+          "normal.dat#12",
+          "normal.dat#13",
+          "normal.dat#14",
+          "normal.dat#15",
+          "edge_cases.dat#6",
+          "edge_cases.dat#9",
+          "edge_cases.dat#14",
+          "edge_cases.dat#15",
+          "edge_cases.dat#16",
+          "edge_cases.dat#18",
+          "edge_cases.dat#19",
+          "edge_cases.dat#20",
+          "edge_cases.dat#21",
+          "edge_cases.dat#22",
+          "edge_cases.dat#23",
+          "gemini_edge_cases.dat#1",
+          "gemini_edge_cases.dat#4",
+          "gemini_edge_cases.dat#7",
+          "gemini_edge_cases.dat#12",
+          "gemini_edge_cases.dat#13"
+        ],
+        "write_detail": [
+          "normal.dat#1",
+          "normal.dat#2",
+          "normal.dat#3",
+          "normal.dat#4",
+          "normal.dat#6",
+          "normal.dat#7",
+          "normal.dat#9",
+          "normal.dat#10",
+          "normal.dat#11",
+          "normal.dat#12",
+          "normal.dat#13",
+          "normal.dat#14",
+          "normal.dat#15",
+          "normal.dat#16",
+          "edge_cases.dat#6",
+          "edge_cases.dat#9",
+          "edge_cases.dat#14",
+          "edge_cases.dat#15",
+          "edge_cases.dat#16",
+          "edge_cases.dat#18",
+          "edge_cases.dat#19",
+          "edge_cases.dat#20",
+          "edge_cases.dat#21",
+          "edge_cases.dat#22",
+          "edge_cases.dat#23",
+          "gemini_edge_cases.dat#1",
+          "gemini_edge_cases.dat#4",
+          "gemini_edge_cases.dat#7",
+          "gemini_edge_cases.dat#12",
+          "gemini_edge_cases.dat#13",
+          "gemini_edge_cases.dat#14"
+        ],
+        "write_trailer": [
+          "normal.dat#16",
+          "edge_cases.dat#23",
+          "gemini_edge_cases.dat#14"
+        ],
+        "validate_record": [
+          "edge_cases.dat#14",
+          "edge_cases.dat#15",
+          "edge_cases.dat#16",
+          "edge_cases.dat#18",
+          "edge_cases.dat#19",
+          "edge_cases.dat#20",
+          "edge_cases.dat#23"
+        ],
+        "validate_date": [
+          "edge_cases.dat#14",
+          "edge_cases.dat#15",
+          "edge_cases.dat#16",
+          "edge_cases.dat#18",
+          "edge_cases.dat#19",
+          "edge_cases.dat#20",
+          "edge_cases.dat#23"
+        ],
+        "size_error": [
+          "edge_cases.dat#14",
+          "edge_cases.dat#15",
+          "edge_cases.dat#16",
+          "edge_cases.dat#18",
+          "edge_cases.dat#19",
+          "edge_cases.dat#20",
+          "edge_cases.dat#23"
+        ],
+        "calc_fees": [
+          "edge_cases.dat#22",
+          "edge_cases.dat#23"
+        ],
+        "read_cust": [
+          "edge_cases.dat#23"
+        ],
+        "<unmapped>": [
+          "edge_cases.dat#24"
+        ]
+      },
+      "stderr": "",
+      "code_diff": "",
+      "t": 132.03
+    },
+    {
+      "n": 2,
+      "kind": "repair",
+      "code": "import sys\nfrom decimal import Decimal, ROUND_HALF_UP, ROUND_DOWN\n\n# Global counters and totals matching COBOL WORKING-STORAGE\nws_cnt_read = 0\nws_cnt_ok = 0\nws_cnt_ov = 0\nws_cnt_rj = 0\nws_tot_interest = Decimal('0.00')\nws_tot_fees = Decimal('0.00')\n\nWS_RUN_DATE = 20261130\nWS_LOYALTY_CUTOFF = 20161130\ncurrent_line = None\n\ndef format_cobol_minus(val: Decimal, int_places: int) -> str:\n    \"\"\"Formats a Decimal value matching COBOL PIC -(int_places)9.99 pattern.\"\"\"\n    is_neg = val < 0\n    abs_val = abs(val).quantize(Decimal('0.01'))\n    s = f\"{abs_val:.2f}\"\n    int_str, frac_str = s.split('.')\n    num_str = f\"-{int_str}\" if is_neg else int_str\n    total_int_width = int_places + 1\n    formatted_int = num_str.rjust(total_int_width)\n    return f\"{formatted_int}.{frac_str}\"\n\n# COBOL 204-212: 3400-CHECK-LEAP\ndef check_leap(open_yyyy: int) -> str:\n    ws_leap = \"N\"\n    if open_yyyy % 4 == 0:\n        ws_leap = \"Y\"\n        if open_yyyy % 100 == 0 and open_yyyy % 400 != 0:\n            ws_leap = \"N\"\n    return ws_leap\n\n# COBOL 189-202: 3300-DAYS-IN-MONTH\ndef days_in_month(open_mm: int, open_yyyy: int) -> int:\n    if open_mm == 2:\n        ws_leap = check_leap(open_yyyy)\n        return 29 if ws_leap == \"Y\" else 28\n    elif open_mm in (4, 6, 9, 11):\n        return 30\n    else:\n        return 31\n\n# COBOL 175-187: 3200-VALIDATE-DATE\ndef validate_date(open_yyyy: int, open_mm: int, open_dd: int, open_date_n: int) -> str:\n    if open_yyyy < 1900 or open_mm < 1 or open_mm > 12:\n        return \"DT\"\n    dim = days_in_month(open_mm, open_yyyy)\n    if open_dd < 1 or open_dd > dim:\n        return \"DT\"\n    if open_date_n > WS_RUN_DATE:\n        return \"FD\"\n    return \"  \"\n\n# COBOL 156-174: 3100-VALIDATE-RECORD\ndef validate_record(rec_str: str, in_status: str) -> tuple[str, str, Decimal, Decimal, int, int]:\n    ws_reason = \"  \"\n    balance = Decimal('0.00')\n    rate = Decimal('0.0000')\n    days = 0\n    open_date_n = 0\n\n    if in_status in (\"04\", \"06\"):\n        ws_reason = \"LN\"\n    else:\n        raw_bal = rec_str[9:19]\n        raw_rate = rec_str[19:24]\n        raw_date = rec_str[24:32]\n        raw_days = rec_str[32:35]\n        acct_type = rec_str[8:9]\n\n        bal_ok = len(raw_bal) == 10 and raw_bal[0] in ('+', '-') and raw_bal[1:].isdigit()\n        rate_ok = len(raw_rate) == 5 and raw_rate.isdigit()\n        days_ok = len(raw_days) == 3 and raw_days.isdigit()\n\n        if not (bal_ok and rate_ok and days_ok):\n            ws_reason = \"NM\"\n        elif acct_type not in (\"S\", \"C\", \"L\"):\n            ws_reason = \"AT\"\n        elif not (len(raw_date) == 8 and raw_date.isdigit()):\n            ws_reason = \"DT\"\n        else:\n            open_yyyy = int(raw_date[0:4])\n            open_mm = int(raw_date[4:6])\n            open_dd = int(raw_date[6:8])\n            open_date_n = int(raw_date)\n            ws_reason = validate_date(open_yyyy, open_mm, open_dd, open_date_n)\n\n            balance = Decimal(raw_bal[0] + raw_bal[1:8] + '.' + raw_bal[8:10])\n            rate = Decimal(raw_rate[0] + '.' + raw_rate[1:])\n            days = int(raw_days)\n\n    rec_status = \"RJ\" if ws_reason != \"  \" else \"OK\"\n    return rec_status, ws_reason, balance, rate, days, open_date_n\n\n# COBOL 235-237: 4900-SIZE-ERROR\ndef size_error() -> tuple[str, str]:\n    return \"OV\", \"SZ\"\n\n# COBOL 214-233: 4000-CALC-INTEREST\ndef calc_interest(cr_rate: Decimal, cr_acct_type: str, cr_balance: Decimal, cr_days: int) -> tuple[str, str, Decimal]:\n    ws_eff_rate = cr_rate\n    if cr_acct_type == \"S\" and cr_balance >= Decimal('50000.00'):\n        ws_eff_rate += Decimal('0.0025')\n\n    ws_daily_rate = (ws_eff_rate / Decimal('365')).quantize(Decimal('0.00000001'), rounding=ROUND_DOWN)\n\n    if cr_acct_type == \"C\" and cr_balance < 0:\n        interest = (cr_balance * Decimal('0.015')).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)\n    else:\n        interest = (cr_balance * ws_daily_rate * Decimal(cr_days)).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)\n\n    if abs(interest) > Decimal('9999999.99'):\n        status, reason = size_error()\n        return status, reason, Decimal('0.00')\n\n    return \"OK\", \"  \", interest\n\n# COBOL 239-253: 5000-CALC-FEES\ndef calc_fees(cr_acct_type: str, cr_balance: Decimal, cr_open_date_n: int) -> Decimal:\n    if cr_acct_type == \"C\" and cr_balance < 0:\n        ws_fee = Decimal('25.00')\n    elif cr_acct_type == \"C\" and cr_balance < Decimal('1000.00'):\n        ws_fee = Decimal('2.50')\n    elif cr_acct_type == \"L\":\n        ws_fee = (cr_balance * Decimal('0.005')).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)\n    else:\n        ws_fee = Decimal('0.00')\n\n    if cr_open_date_n <= WS_LOYALTY_CUTOFF:\n        ws_fee = Decimal('0.00')\n\n    return ws_fee\n\n# COBOL 255-266: 6000-UPDATE-BALANCE\ndef update_balance(cr_acct_type: str, cr_balance: Decimal, ws_interest: Decimal, ws_fee: Decimal) -> tuple[str, str, Decimal]:\n    if cr_acct_type == \"L\":\n        ws_new_bal = cr_balance + ws_interest + ws_fee\n    else:\n        ws_new_bal = cr_balance + ws_interest - ws_fee\n\n    if abs(ws_new_bal) > Decimal('9999999.99'):\n        status, reason = size_error()\n        return status, reason, Decimal('0.00')\n\n    return \"OK\", \"  \", ws_new_bal\n\n# COBOL 268-288: 7000-WRITE-DETAIL\ndef write_detail(cust_id: str, status: str, reason: str, balance: Decimal, interest: Decimal, fee: Decimal, new_bal: Decimal) -> str:\n    global ws_cnt_ok, ws_cnt_ov, ws_cnt_rj, ws_tot_interest, ws_tot_fees\n    dl_cust_id = cust_id.ljust(8)[:8]\n    dl_status = status.ljust(2)[:2]\n    dl_reason = reason.ljust(2)[:2]\n\n    if status == \"OK\":\n        ws_cnt_ok += 1\n        ws_tot_interest += interest\n        ws_tot_fees += fee\n        dl_interest = format_cobol_minus(interest, 8)\n        dl_fee = format_cobol_minus(fee, 8)\n        dl_new_bal = format_cobol_minus(new_bal, 8)\n    elif status == \"OV\":\n        ws_cnt_ov += 1\n        dl_interest = format_cobol_minus(Decimal('0.00'), 8)\n        dl_fee = format_cobol_minus(Decimal('0.00'), 8)\n        dl_new_bal = format_cobol_minus(balance, 8)\n    else:\n        ws_cnt_rj += 1\n        dl_interest = format_cobol_minus(Decimal('0.00'), 8)\n        dl_fee = format_cobol_minus(Decimal('0.00'), 8)\n        dl_new_bal = format_cobol_minus(Decimal('0.00'), 8)\n\n    line = f\"{dl_cust_id} {dl_status} {dl_reason} {dl_interest} {dl_fee} {dl_new_bal}\"\n    return line.rstrip(' ') + '\\n'\n\n# COBOL 138-152: 3000-PROCESS-RECORD\ndef process_record(line_str: str, in_status: str) -> str:\n    rec_str = line_str[:35].ljust(35)\n    cust_id = rec_str[0:8]\n    acct_type = rec_str[8:9]\n\n    rec_status, reason, balance, rate, days, open_date_n = validate_record(rec_str, in_status)\n    interest = Decimal('0.00')\n    fee = Decimal('0.00')\n    new_bal = Decimal('0.00')\n\n    if rec_status == \"OK\":\n        rec_status, reason, interest = calc_interest(rate, acct_type, balance, days)\n    if rec_status == \"OK\":\n        fee = calc_fees(acct_type, balance, open_date_n)\n    if rec_status == \"OK\":\n        rec_status, reason, new_bal = update_balance(acct_type, balance, interest, fee)\n\n    return write_detail(cust_id, rec_status, reason, balance, interest, fee, new_bal)\n\n# COBOL 290-297: 8000-WRITE-TRAILER\ndef write_trailer() -> str:\n    tl_read = f\"{ws_cnt_read:06d}\"\n    tl_ok = f\"{ws_cnt_ok:06d}\"\n    tl_ov = f\"{ws_cnt_ov:06d}\"\n    tl_rj = f\"{ws_cnt_rj:06d}\"\n    tl_int = format_cobol_minus(ws_tot_interest, 11)\n    tl_fee = format_cobol_minus(ws_tot_fees, 11)\n    line = f\"TRAILER READ={tl_read} OK={tl_ok} OV={tl_ov} RJ={tl_rj} INT={tl_int} FEE={tl_fee}\"\n    return line.rstrip(' ') + '\\n'\n\n# COBOL 106-121: 1000-OPEN-FILES\ndef open_files(input_path: str, output_path: str):\n    try:\n        infile = open(input_path, 'r', newline='')\n    except Exception:\n        print(\"INTCALC: CANNOT OPEN INPUT, STATUS=35\")\n        sys.exit(12)\n\n    try:\n        outfile = open(output_path, 'w', newline='')\n    except Exception:\n        print(\"INTCALC: CANNOT OPEN OUTPUT, STATUS=30\")\n        infile.close()\n        sys.exit(12)\n\n    return infile, outfile\n\n# COBOL 299-301: 9000-CLOSE-FILES\ndef close_files(infile, outfile):\n    infile.close()\n    outfile.close()\n\n# COBOL 123-136: 2000-READ-CUST\ndef read_cust(infile):\n    global ws_cnt_read, current_line\n    if current_line is None:\n        line = infile.readline()\n        if not line:\n            return None, \"EOF\"\n        if line.endswith('\\n'):\n            line = line[:-1]\n            if line.endswith('\\r'):\n                line = line[:-1]\n        current_line = line\n\n    ws_cnt_read += 1\n    if len(current_line) > 35:\n        rec_str = current_line[:35]\n        current_line = current_line[35:]\n        return rec_str, \"04\"\n    else:\n        rec_str = current_line.ljust(35)\n        current_line = None\n        return rec_str, \"00\"\n\n# COBOL 095-104: 0000-MAIN\ndef main():\n    if len(sys.argv) < 3:\n        sys.exit(1)\n    input_path = sys.argv[1]\n    output_path = sys.argv[2]\n\n    infile, outfile = open_files(input_path, output_path)\n\n    raw_line, status = read_cust(infile)\n    while status != \"EOF\":\n        out_line = process_record(raw_line, status)\n        outfile.write(out_line)\n        raw_line, status = read_cust(infile)\n\n    trailer = write_trailer()\n    outfile.write(trailer)\n    close_files(infile, outfile)\n\nif __name__ == '__main__':\n    main()\n",
+      "functions": [
+        {
+          "name": "main",
+          "cobol_lines": [
+            [
+              95,
+              104
+            ]
+          ],
+          "output_fields": [
+            "cust_id",
+            "status",
+            "reason",
+            "interest",
+            "fee",
+            "new_balance",
+            "trailer_read",
+            "trailer_ok",
+            "trailer_ov",
+            "trailer_rj",
+            "trailer_interest",
+            "trailer_fee"
+          ],
+          "summary": "Main entry point driving file opening, record processing loop, trailer generation, and cleanup."
+        },
+        {
+          "name": "open_files",
+          "cobol_lines": [
+            [
+              106,
+              121
+            ]
+          ],
+          "output_fields": [],
+          "summary": "Opens input and output files, setting return codes and terminating on failure."
+        },
+        {
+          "name": "read_cust",
+          "cobol_lines": [
+            [
+              123,
+              136
+            ]
+          ],
+          "output_fields": [
+            "trailer_read"
+          ],
+          "summary": "Emulates GnuCOBOL LINE SEQUENTIAL fixed-length record reading. When a record line is longer than 35 characters, it returns the first 35 characters with file status 04 and retains the remainder for subsequent reads. For short lines, it pads with spaces up to 35 characters with status 00."
+        },
+        {
+          "name": "process_record",
+          "cobol_lines": [
+            [
+              138,
+              152
+            ]
+          ],
+          "output_fields": [
+            "cust_id",
+            "status",
+            "reason",
+            "interest",
+            "fee",
+            "new_balance",
+            "trailer_ok",
+            "trailer_ov",
+            "trailer_rj",
+            "trailer_interest",
+            "trailer_fee"
+          ],
+          "summary": "Coordinates validation, interest, fee, and balance updates for a single input record."
+        },
+        {
+          "name": "validate_record",
+          "cobol_lines": [
+            [
+              156,
+              174
+            ]
+          ],
+          "output_fields": [
+            "status",
+            "reason"
+          ],
+          "summary": "Parses fields according to COBOL layout. Fixed rate parsing to interpret PIC 9V9999 correctly (first digit integer, remaining 4 fractional digits)."
+        },
+        {
+          "name": "validate_date",
+          "cobol_lines": [
+            [
+              175,
+              187
+            ]
+          ],
+          "output_fields": [
+            "reason"
+          ],
+          "summary": "Checks calendar validity and ensures open date is not after the run date."
+        },
+        {
+          "name": "days_in_month",
+          "cobol_lines": [
+            [
+              189,
+              202
+            ]
+          ],
+          "output_fields": [],
+          "summary": "Returns number of days in a month considering leap year rules."
+        },
+        {
+          "name": "check_leap",
+          "cobol_lines": [
+            [
+              204,
+              212
+            ]
+          ],
+          "output_fields": [],
+          "summary": "Determines whether a given year is a leap year."
+        },
+        {
+          "name": "calc_interest",
+          "cobol_lines": [
+            [
+              214,
+              233
+            ]
+          ],
+          "output_fields": [
+            "status",
+            "reason",
+            "interest"
+          ],
+          "summary": "Calculates monthly interest or overdraft charges based on account type, balance, and days."
+        },
+        {
+          "name": "size_error",
+          "cobol_lines": [
+            [
+              235,
+              237
+            ]
+          ],
+          "output_fields": [
+            "status",
+            "reason"
+          ],
+          "summary": "Sets record status to OV and reason to SZ upon numeric overflow."
+        },
+        {
+          "name": "calc_fees",
+          "cobol_lines": [
+            [
+              239,
+              253
+            ]
+          ],
+          "output_fields": [
+            "fee"
+          ],
+          "summary": "Calculates monthly account fees, waiving fees for loyalty accounts over 10 years old."
+        },
+        {
+          "name": "update_balance",
+          "cobol_lines": [
+            [
+              255,
+              266
+            ]
+          ],
+          "output_fields": [
+            "status",
+            "reason",
+            "new_balance"
+          ],
+          "summary": "Computes updated account balance based on interest and fees by account type."
+        },
+        {
+          "name": "write_detail",
+          "cobol_lines": [
+            [
+              268,
+              288
+            ]
+          ],
+          "output_fields": [
+            "cust_id",
+            "status",
+            "reason",
+            "interest",
+            "fee",
+            "new_balance",
+            "trailer_ok",
+            "trailer_ov",
+            "trailer_rj",
+            "trailer_interest",
+            "trailer_fee"
+          ],
+          "summary": "Formats detail output record and updates running counters and summary totals."
+        },
+        {
+          "name": "write_trailer",
+          "cobol_lines": [
+            [
+              290,
+              297
+            ]
+          ],
+          "output_fields": [
+            "trailer_read",
+            "trailer_ok",
+            "trailer_ov",
+            "trailer_rj",
+            "trailer_interest",
+            "trailer_fee"
+          ],
+          "summary": "Formats and writes the final summary trailer line."
+        },
+        {
+          "name": "close_files",
+          "cobol_lines": [
+            [
+              299,
+              301
+            ]
+          ],
+          "output_fields": [],
+          "summary": "Closes open input and output file handles."
+        }
+      ],
+      "change_summary": "1. Corrected rate parsing in validate_record: PIC 9V9999 is 5 digits with 4 decimal places (e.g. 00350 = 0.0350), whereas previous code parsed it as Decimal('0.' + raw_rate) = 0.00350. 2. Fixed read_cust to match GnuCOBOL LINE SEQUENTIAL reading for fixed-length record files: lines longer than 35 bytes yield status '04' for the first 35 bytes and leave the remainder in the buffer for subsequent reads; short lines are padded with spaces and yield status '00'.",
+      "total": 54,
+      "identical": 54,
+      "parity_pct": 100.0,
+      "reports": {
+        "normal.dat": {
+          "total": 16,
+          "identical": 16,
+          "parity_pct": 100.0,
+          "records": [
+            {
+              "index": 1,
+              "kind": "detail",
+              "cobol": "C0000001 OK           35.96         0.00     12535.96",
+              "python": "C0000001 OK           35.96         0.00     12535.96",
+              "identical": true,
+              "fields": []
+            },
+            {
+              "index": 2,
+              "kind": "detail",
+              "cobol": "C0000002 OK          286.63         0.00     75286.63",
+              "python": "C0000002 OK          286.63         0.00     75286.63",
+              "identical": true,
+              "fields": []
+            },
+            {
+              "index": 3,
+              "kind": "detail",
+              "cobol": "C0000003 OK            0.70         2.50       848.20",
+              "python": "C0000003 OK            0.70         2.50       848.20",
+              "identical": true,
+              "fields": []
+            },
+            {
+              "index": 4,
+              "kind": "detail",
+              "cobol": "C0000004 OK            4.26         0.00      3461.04",
+              "python": "C0000004 OK            4.26         0.00      3461.04",
+              "identical": true,
+              "fields": []
+            },
+            {
+              "index": 5,
+              "kind": "detail",
+              "cobol": "C0000005 OK           -1.85        25.00      -150.30",
+              "python": "C0000005 OK           -1.85        25.00      -150.30",
+              "identical": true,
+              "fields": []
+            },
+            {
+              "index": 6,
+              "kind": "detail",
+              "cobol": "C0000006 OK          143.63       125.00     25268.63",
+              "python": "C0000006 OK          143.63       125.00     25268.63",
+              "identical": true,
+              "fields": []
+            },
+            {
+              "index": 7,
+              "kind": "detail",
+              "cobol": "C0000007 OK          699.41         0.00    150699.91",
+              "python": "C0000007 OK          699.41         0.00    150699.91",
+              "identical": true,
+              "fields": []
+            },
+            {
+              "index": 8,
+              "kind": "detail",
+              "cobol": "C0000008 OK            0.00         0.00         0.00",
+              "python": "C0000008 OK            0.00         0.00         0.00",
+              "identical": true,
+              "fields": []
+            },
+            {
+              "index": 9,
+              "kind": "detail",
+              "cobol": "C0000009 OK           27.50         0.00      1027.49",
+              "python": "C0000009 OK           27.50         0.00      1027.49",
+              "identical": true,
+              "fields": []
+            },
+            {
+              "index": 10,
+              "kind": "detail",
+              "cobol": "C0000010 OK            0.92         0.00      1000.92",
+              "python": "C0000010 OK            0.92         0.00      1000.92",
+              "identical": true,
+              "fields": []
+            },
+            {
+              "index": 11,
+              "kind": "detail",
+              "cobol": "C0000011 OK          164.37         0.00     50164.36",
+              "python": "C0000011 OK          164.37         0.00     50164.36",
+              "identical": true,
+              "fields": []
+            },
+            {
+              "index": 12,
+              "kind": "detail",
+              "cobol": "C0000012 OK           38.05         6.17      1278.78",
+              "python": "C0000012 OK           38.05         6.17      1278.78",
+              "identical": true,
+              "fields": []
+            },
+            {
+              "index": 13,
+              "kind": "detail",
+              "cobol": "C0000013 OK           30.81         0.00     50030.81",
+              "python": "C0000013 OK           30.81         0.00     50030.81",
+              "identical": true,
+              "fields": []
+            },
+            {
+              "index": 14,
+              "kind": "detail",
+              "cobol": "C0000014 OK            1.00         0.00       334.33",
+              "python": "C0000014 OK            1.00         0.00       334.33",
+              "identical": true,
+              "fields": []
+            },
+            {
+              "index": 15,
+              "kind": "detail",
+              "cobol": "C0000015 OK         3061.68      4382.72    883987.61",
+              "python": "C0000015 OK         3061.68      4382.72    883987.61",
+              "identical": true,
+              "fields": []
+            },
+            {
+              "index": 16,
+              "kind": "trailer",
+              "cobol": "TRAILER READ=000015 OK=000015 OV=000000 RJ=000000 INT=        4493.07 FEE=        4541.39",
+              "python": "TRAILER READ=000015 OK=000015 OV=000000 RJ=000000 INT=        4493.07 FEE=        4541.39",
+              "identical": true,
+              "fields": []
+            }
+          ],
+          "differing": []
+        },
+        "edge_cases.dat": {
+          "total": 24,
+          "identical": 24,
+          "parity_pct": 100.0,
+          "records": [
+            {
+              "index": 1,
+              "kind": "detail",
+              "cobol": "E0000001 OK            0.00         5.01      1006.01",
+              "python": "E0000001 OK            0.00         5.01      1006.01",
+              "identical": true,
+              "fields": []
+            },
+            {
+              "index": 2,
+              "kind": "detail",
+              "cobol": "E0000002 OK           -0.05        25.00       -28.05",
+              "python": "E0000002 OK           -0.05        25.00       -28.05",
+              "identical": true,
+              "fields": []
+            },
+            {
+              "index": 3,
+              "kind": "detail",
+              "cobol": "E0000003 OK            0.00        15.02      3018.02",
+              "python": "E0000003 OK            0.00        15.02      3018.02",
+              "identical": true,
+              "fields": []
+            },
+            {
+              "index": 4,
+              "kind": "detail",
+              "cobol": "E0000004 OV SZ         0.00         0.00   9999999.99",
+              "python": "E0000004 OV SZ         0.00         0.00   9999999.99",
+              "identical": true,
+              "fields": []
+            },
+            {
+              "index": 5,
+              "kind": "detail",
+              "cobol": "E0000005 OV SZ         0.00         0.00   9999999.99",
+              "python": "E0000005 OV SZ         0.00         0.00   9999999.99",
+              "identical": true,
+              "fields": []
+            },
+            {
+              "index": 6,
+              "kind": "detail",
+              "cobol": "E0000006 OK           -2.05         0.00      -502.05",
+              "python": "E0000006 OK           -2.05         0.00      -502.05",
+              "identical": true,
+              "fields": []
+            },
+            {
+              "index": 7,
+              "kind": "detail",
+              "cobol": "E0000007 RJ DT         0.00         0.00         0.00",
+              "python": "E0000007 RJ DT         0.00         0.00         0.00",
+              "identical": true,
+              "fields": []
+            },
+            {
+              "index": 8,
+              "kind": "detail",
+              "cobol": "E0000008 RJ DT         0.00         0.00         0.00",
+              "python": "E0000008 RJ DT         0.00         0.00         0.00",
+              "identical": true,
+              "fields": []
+            },
+            {
+              "index": 9,
+              "kind": "detail",
+              "cobol": "E0000009 OK           28.77         0.00     10028.77",
+              "python": "E0000009 OK           28.77         0.00     10028.77",
+              "identical": true,
+              "fields": []
+            },
+            {
+              "index": 10,
+              "kind": "detail",
+              "cobol": "E0000010 RJ DT         0.00         0.00         0.00",
+              "python": "E0000010 RJ DT         0.00         0.00         0.00",
+              "identical": true,
+              "fields": []
+            },
+            {
+              "index": 11,
+              "kind": "detail",
+              "cobol": "E0000011 RJ DT         0.00         0.00         0.00",
+              "python": "E0000011 RJ DT         0.00         0.00         0.00",
+              "identical": true,
+              "fields": []
+            },
+            {
+              "index": 12,
+              "kind": "detail",
+              "cobol": "E0000012 RJ FD         0.00         0.00         0.00",
+              "python": "E0000012 RJ FD         0.00         0.00         0.00",
+              "identical": true,
+              "fields": []
+            },
+            {
+              "index": 13,
+              "kind": "detail",
+              "cobol": "E0000013 RJ AT         0.00         0.00         0.00",
+              "python": "E0000013 RJ AT         0.00         0.00         0.00",
+              "identical": true,
+              "fields": []
+            },
+            {
+              "index": 14,
+              "kind": "detail",
+              "cobol": "E0000014 RJ NM         0.00         0.00         0.00",
+              "python": "E0000014 RJ NM         0.00         0.00         0.00",
+              "identical": true,
+              "fields": []
+            },
+            {
+              "index": 15,
+              "kind": "detail",
+              "cobol": "E0000015 RJ NM         0.00         0.00         0.00",
+              "python": "E0000015 RJ NM         0.00         0.00         0.00",
+              "identical": true,
+              "fields": []
+            },
+            {
+              "index": 16,
+              "kind": "detail",
+              "cobol": "E0000016 RJ NM         0.00         0.00         0.00",
+              "python": "E0000016 RJ NM         0.00         0.00         0.00",
+              "identical": true,
+              "fields": []
+            },
+            {
+              "index": 17,
+              "kind": "detail",
+              "cobol": "E0000017 RJ LN         0.00         0.00         0.00",
+              "python": "E0000017 RJ LN         0.00         0.00         0.00",
+              "identical": true,
+              "fields": []
+            },
+            {
+              "index": 18,
+              "kind": "detail",
+              "cobol": "EXTRA    RJ NM         0.00         0.00         0.00",
+              "python": "EXTRA    RJ NM         0.00         0.00         0.00",
+              "identical": true,
+              "fields": []
+            },
+            {
+              "index": 19,
+              "kind": "detail",
+              "cobol": "         RJ NM         0.00         0.00         0.00",
+              "python": "         RJ NM         0.00         0.00         0.00",
+              "identical": true,
+              "fields": []
+            },
+            {
+              "index": 20,
+              "kind": "detail",
+              "cobol": "E0000019 RJ DT         0.00         0.00         0.00",
+              "python": "E0000019 RJ DT         0.00         0.00         0.00",
+              "identical": true,
+              "fields": []
+            },
+            {
+              "index": 21,
+              "kind": "detail",
+              "cobol": "E0000020 OK            0.82         0.00      1000.81",
+              "python": "E0000020 OK            0.82         0.00      1000.81",
+              "identical": true,
+              "fields": []
+            },
+            {
+              "index": 22,
+              "kind": "detail",
+              "cobol": "E0000021 OK           10.26         0.00     50010.26",
+              "python": "E0000021 OK           10.26         0.00     50010.26",
+              "identical": true,
+              "fields": []
+            },
+            {
+              "index": 23,
+              "kind": "detail",
+              "cobol": "E0000022 OK           -2.47        -5.01     -1008.48",
+              "python": "E0000022 OK           -2.47        -5.01     -1008.48",
+              "identical": true,
+              "fields": []
+            },
+            {
+              "index": 24,
+              "kind": "trailer",
+              "cobol": "TRAILER READ=000023 OK=000008 OV=000002 RJ=000013 INT=          35.28 FEE=          40.02",
+              "python": "TRAILER READ=000023 OK=000008 OV=000002 RJ=000013 INT=          35.28 FEE=          40.02",
+              "identical": true,
+              "fields": []
+            }
+          ],
+          "differing": []
+        },
+        "gemini_edge_cases.dat": {
+          "total": 14,
+          "identical": 14,
+          "parity_pct": 100.0,
+          "records": [
+            {
+              "index": 1,
+              "kind": "detail",
+              "cobol": "C0000006 OK            0.02         0.13        25.15",
+              "python": "C0000006 OK            0.02         0.13        25.15",
+              "identical": true,
+              "fields": []
+            },
+            {
+              "index": 2,
+              "kind": "detail",
+              "cobol": "C0000007 OK           -7.50        25.00      -532.50",
+              "python": "C0000007 OK           -7.50        25.00      -532.50",
+              "identical": true,
+              "fields": []
+            },
+            {
+              "index": 3,
+              "kind": "detail",
+              "cobol": "C0000008 OV SZ         0.00         0.00   9999999.99",
+              "python": "C0000008 OV SZ         0.00         0.00   9999999.99",
+              "identical": true,
+              "fields": []
+            },
+            {
+              "index": 4,
+              "kind": "detail",
+              "cobol": "C0000009 OK            0.82         0.00      1000.82",
+              "python": "C0000009 OK            0.82         0.00      1000.82",
+              "identical": true,
+              "fields": []
+            },
+            {
+              "index": 5,
+              "kind": "detail",
+              "cobol": "C0000010 RJ DT         0.00         0.00         0.00",
+              "python": "C0000010 RJ DT         0.00         0.00         0.00",
+              "identical": true,
+              "fields": []
+            },
+            {
+              "index": 6,
+              "kind": "detail",
+              "cobol": "C0000011 RJ DT         0.00         0.00         0.00",
+              "python": "C0000011 RJ DT         0.00         0.00         0.00",
+              "identical": true,
+              "fields": []
+            },
+            {
+              "index": 7,
+              "kind": "detail",
+              "cobol": "C0000012 OK            0.82         0.00      1000.82",
+              "python": "C0000012 OK            0.82         0.00      1000.82",
+              "identical": true,
+              "fields": []
+            },
+            {
+              "index": 8,
+              "kind": "detail",
+              "cobol": "C0000013 RJ FD         0.00         0.00         0.00",
+              "python": "C0000013 RJ FD         0.00         0.00         0.00",
+              "identical": true,
+              "fields": []
+            },
+            {
+              "index": 9,
+              "kind": "detail",
+              "cobol": "C0000014 RJ AT         0.00         0.00         0.00",
+              "python": "C0000014 RJ AT         0.00         0.00         0.00",
+              "identical": true,
+              "fields": []
+            },
+            {
+              "index": 10,
+              "kind": "detail",
+              "cobol": "C0000015 RJ NM         0.00         0.00         0.00",
+              "python": "C0000015 RJ NM         0.00         0.00         0.00",
+              "identical": true,
+              "fields": []
+            },
+            {
+              "index": 11,
+              "kind": "detail",
+              "cobol": "C0000016 RJ NM         0.00         0.00         0.00",
+              "python": "C0000016 RJ NM         0.00         0.00         0.00",
+              "identical": true,
+              "fields": []
+            },
+            {
+              "index": 12,
+              "kind": "detail",
+              "cobol": "C0000017 OK          154.10         0.00     50154.10",
+              "python": "C0000017 OK          154.10         0.00     50154.10",
+              "identical": true,
+              "fields": []
+            },
+            {
+              "index": 13,
+              "kind": "detail",
+              "cobol": "C0000018 OK            0.41         0.00       500.41",
+              "python": "C0000018 OK            0.41         0.00       500.41",
+              "identical": true,
+              "fields": []
+            },
+            {
+              "index": 14,
+              "kind": "trailer",
+              "cobol": "TRAILER READ=000013 OK=000006 OV=000001 RJ=000006 INT=         148.67 FEE=          25.13",
+              "python": "TRAILER READ=000013 OK=000006 OV=000001 RJ=000006 INT=         148.67 FEE=          25.13",
+              "identical": true,
+              "fields": []
+            }
+          ],
+          "differing": []
+        }
+      },
+      "implicated": {},
+      "stderr": "",
+      "code_diff": "--- attempt_1.py\n+++ attempt_2.py\n@@ -11,6 +11,7 @@\n \n WS_RUN_DATE = 20261130\n WS_LOYALTY_CUTOFF = 20161130\n+current_line = None\n \n def format_cobol_minus(val: Decimal, int_places: int) -> str:\n     \"\"\"Formats a Decimal value matching COBOL PIC -(int_places)9.99 pattern.\"\"\"\n@@ -88,7 +89,7 @@\n             ws_reason = validate_date(open_yyyy, open_mm, open_dd, open_date_n)\n \n             balance = Decimal(raw_bal[0] + raw_bal[1:8] + '.' + raw_bal[8:10])\n-            rate = Decimal('0.' + raw_rate)\n+            rate = Decimal(raw_rate[0] + '.' + raw_rate[1:])\n             days = int(raw_days)\n \n     rec_status = \"RJ\" if ws_reason != \"  \" else \"OK\"\n@@ -229,14 +230,26 @@\n \n # COBOL 123-136: 2000-READ-CUST\n def read_cust(infile):\n-    global ws_cnt_read\n-    line = infile.readline()\n-    if not line:\n-        return None, \"EOF\"\n-    raw_line = line.rstrip('\\r\\n')\n-    in_status = \"00\" if len(raw_line) == 35 else \"04\"\n+    global ws_cnt_read, current_line\n+    if current_line is None:\n+        line = infile.readline()\n+        if not line:\n+            return None, \"EOF\"\n+        if line.endswith('\\n'):\n+            line = line[:-1]\n+            if line.endswith('\\r'):\n+                line = line[:-1]\n+        current_line = line\n+\n     ws_cnt_read += 1\n-    return raw_line, in_status\n+    if len(current_line) > 35:\n+        rec_str = current_line[:35]\n+        current_line = current_line[35:]\n+        return rec_str, \"04\"\n+    else:\n+        rec_str = current_line.ljust(35)\n+        current_line = None\n+        return rec_str, \"00\"\n \n # COBOL 095-104: 0000-MAIN\n def main():\n",
+      "t": 205.67
+    }
+  ],
+  "selected_attempt": 2,
+  "functions": [
+    {
+      "name": "main",
+      "cobol_lines": [
+        [
+          95,
+          104
+        ]
+      ],
+      "output_fields": [
+        "cust_id",
+        "status",
+        "reason",
+        "interest",
+        "fee",
+        "new_balance",
+        "trailer_read",
+        "trailer_ok",
+        "trailer_ov",
+        "trailer_rj",
+        "trailer_interest",
+        "trailer_fee"
+      ],
+      "summary": "Main entry point driving file opening, record processing loop, trailer generation, and cleanup.",
+      "python_lines": [
+        254,
+        271
+      ],
+      "status": "pass",
+      "parity_pct": 100.0,
+      "needs_review": true,
+      "reasons": [
+        "handles money",
+        "handles errors"
+      ],
+      "proves": "On 54 output records (normal.dat, edge_cases.dat, gemini_edge_cases.dat), every record whose fields ['cust_id', 'fee', 'interest', 'new_balance', 'reason', 'status', 'trailer_fee', 'trailer_interest', 'trailer_ok', 'trailer_ov', 'trailer_read', 'trailer_rj'] depend on this function matched COBOL byte-for-byte.",
+      "uncertainty": [
+        "Only the 54 tested records are covered; other inputs may behave differently.",
+        "Field-to-function attribution comes from Gemini's mapping and is not verified by tracing.",
+        "Tests may not reach every rounding tie, truncation or overflow boundary."
+      ]
+    },
+    {
+      "name": "open_files",
+      "cobol_lines": [
+        [
+          106,
+          121
+        ]
+      ],
+      "output_fields": [],
+      "summary": "Opens input and output files, setting return codes and terminating on failure.",
+      "python_lines": [
+        209,
+        224
+      ],
+      "status": "unverified",
+      "parity_pct": 100.0,
+      "needs_review": true,
+      "reasons": [
+        "unverified: no output field is attributed to it, so no check covers it",
+        "handles errors"
+      ],
+      "proves": "Nothing: no executed check can be attributed to this function.",
+      "uncertainty": [
+        "Only the 54 tested records are covered; other inputs may behave differently.",
+        "Field-to-function attribution comes from Gemini's mapping and is not verified by tracing."
+      ]
+    },
+    {
+      "name": "read_cust",
+      "cobol_lines": [
+        [
+          123,
+          136
+        ]
+      ],
+      "output_fields": [
+        "trailer_read"
+      ],
+      "summary": "Emulates GnuCOBOL LINE SEQUENTIAL fixed-length record reading. When a record line is longer than 35 characters, it returns the first 35 characters with file status 04 and retains the remainder for subsequent reads. For short lines, it pads with spaces up to 35 characters with status 00.",
+      "python_lines": [
+        231,
+        252
+      ],
+      "status": "pass",
+      "parity_pct": 100.0,
+      "needs_review": true,
+      "reasons": [
+        "handles errors"
+      ],
+      "proves": "On 54 output records (normal.dat, edge_cases.dat, gemini_edge_cases.dat), every record whose fields ['trailer_read'] depend on this function matched COBOL byte-for-byte.",
+      "uncertainty": [
+        "Only the 54 tested records are covered; other inputs may behave differently.",
+        "Field-to-function attribution comes from Gemini's mapping and is not verified by tracing."
+      ]
+    },
+    {
+      "name": "process_record",
+      "cobol_lines": [
+        [
+          138,
+          152
+        ]
+      ],
+      "output_fields": [
+        "cust_id",
+        "status",
+        "reason",
+        "interest",
+        "fee",
+        "new_balance",
+        "trailer_ok",
+        "trailer_ov",
+        "trailer_rj",
+        "trailer_interest",
+        "trailer_fee"
+      ],
+      "summary": "Coordinates validation, interest, fee, and balance updates for a single input record.",
+      "python_lines": [
+        178,
+        196
+      ],
+      "status": "pass",
+      "parity_pct": 100.0,
+      "needs_review": true,
+      "reasons": [
+        "handles money",
+        "handles dates",
+        "handles errors"
+      ],
+      "proves": "On 54 output records (normal.dat, edge_cases.dat, gemini_edge_cases.dat), every record whose fields ['cust_id', 'fee', 'interest', 'new_balance', 'reason', 'status', 'trailer_fee', 'trailer_interest', 'trailer_ok', 'trailer_ov', 'trailer_rj'] depend on this function matched COBOL byte-for-byte.",
+      "uncertainty": [
+        "Only the 54 tested records are covered; other inputs may behave differently.",
+        "Field-to-function attribution comes from Gemini's mapping and is not verified by tracing.",
+        "Tests may not reach every rounding tie, truncation or overflow boundary.",
+        "Dates outside the tested set (e.g. other centuries) are not exercised."
+      ]
+    },
+    {
+      "name": "validate_record",
+      "cobol_lines": [
+        [
+          156,
+          174
+        ]
+      ],
+      "output_fields": [
+        "status",
+        "reason"
+      ],
+      "summary": "Parses fields according to COBOL layout. Fixed rate parsing to interpret PIC 9V9999 correctly (first digit integer, remaining 4 fractional digits).",
+      "python_lines": [
+        57,
+        96
+      ],
+      "status": "pass",
+      "parity_pct": 100.0,
+      "needs_review": true,
+      "reasons": [
+        "handles dates",
+        "handles errors"
+      ],
+      "proves": "On 54 output records (normal.dat, edge_cases.dat, gemini_edge_cases.dat), every record whose fields ['reason', 'status'] depend on this function matched COBOL byte-for-byte.",
+      "uncertainty": [
+        "Only the 54 tested records are covered; other inputs may behave differently.",
+        "Field-to-function attribution comes from Gemini's mapping and is not verified by tracing.",
+        "Dates outside the tested set (e.g. other centuries) are not exercised."
+      ]
+    },
+    {
+      "name": "validate_date",
+      "cobol_lines": [
+        [
+          175,
+          187
+        ]
+      ],
+      "output_fields": [
+        "reason"
+      ],
+      "summary": "Checks calendar validity and ensures open date is not after the run date.",
+      "python_lines": [
+        46,
+        55
+      ],
+      "status": "pass",
+      "parity_pct": 100.0,
+      "needs_review": true,
+      "reasons": [
+        "handles dates",
+        "handles errors"
+      ],
+      "proves": "On 54 output records (normal.dat, edge_cases.dat, gemini_edge_cases.dat), every record whose fields ['reason'] depend on this function matched COBOL byte-for-byte.",
+      "uncertainty": [
+        "Only the 54 tested records are covered; other inputs may behave differently.",
+        "Field-to-function attribution comes from Gemini's mapping and is not verified by tracing.",
+        "Dates outside the tested set (e.g. other centuries) are not exercised."
+      ]
+    },
+    {
+      "name": "days_in_month",
+      "cobol_lines": [
+        [
+          189,
+          202
+        ]
+      ],
+      "output_fields": [],
+      "summary": "Returns number of days in a month considering leap year rules.",
+      "python_lines": [
+        36,
+        44
+      ],
+      "status": "unverified",
+      "parity_pct": 100.0,
+      "needs_review": true,
+      "reasons": [
+        "unverified: no output field is attributed to it, so no check covers it",
+        "handles dates"
+      ],
+      "proves": "Nothing: no executed check can be attributed to this function.",
+      "uncertainty": [
+        "Only the 54 tested records are covered; other inputs may behave differently.",
+        "Field-to-function attribution comes from Gemini's mapping and is not verified by tracing.",
+        "Dates outside the tested set (e.g. other centuries) are not exercised."
+      ]
+    },
+    {
+      "name": "check_leap",
+      "cobol_lines": [
+        [
+          204,
+          212
+        ]
+      ],
+      "output_fields": [],
+      "summary": "Determines whether a given year is a leap year.",
+      "python_lines": [
+        27,
+        34
+      ],
+      "status": "unverified",
+      "parity_pct": 100.0,
+      "needs_review": true,
+      "reasons": [
+        "unverified: no output field is attributed to it, so no check covers it",
+        "handles dates"
+      ],
+      "proves": "Nothing: no executed check can be attributed to this function.",
+      "uncertainty": [
+        "Only the 54 tested records are covered; other inputs may behave differently.",
+        "Field-to-function attribution comes from Gemini's mapping and is not verified by tracing.",
+        "Dates outside the tested set (e.g. other centuries) are not exercised."
+      ]
+    },
+    {
+      "name": "calc_interest",
+      "cobol_lines": [
+        [
+          214,
+          233
+        ]
+      ],
+      "output_fields": [
+        "status",
+        "reason",
+        "interest"
+      ],
+      "summary": "Calculates monthly interest or overdraft charges based on account type, balance, and days.",
+      "python_lines": [
+        102,
+        119
+      ],
+      "status": "pass",
+      "parity_pct": 100.0,
+      "needs_review": true,
+      "reasons": [
+        "handles money",
+        "handles rounding",
+        "handles errors"
+      ],
+      "proves": "On 54 output records (normal.dat, edge_cases.dat, gemini_edge_cases.dat), every record whose fields ['interest', 'reason', 'status'] depend on this function matched COBOL byte-for-byte.",
+      "uncertainty": [
+        "Only the 54 tested records are covered; other inputs may behave differently.",
+        "Field-to-function attribution comes from Gemini's mapping and is not verified by tracing.",
+        "Tests may not reach every rounding tie, truncation or overflow boundary."
+      ]
+    },
+    {
+      "name": "size_error",
+      "cobol_lines": [
+        [
+          235,
+          237
+        ]
+      ],
+      "output_fields": [
+        "status",
+        "reason"
+      ],
+      "summary": "Sets record status to OV and reason to SZ upon numeric overflow.",
+      "python_lines": [
+        98,
+        100
+      ],
+      "status": "pass",
+      "parity_pct": 100.0,
+      "needs_review": true,
+      "reasons": [
+        "handles errors"
+      ],
+      "proves": "On 54 output records (normal.dat, edge_cases.dat, gemini_edge_cases.dat), every record whose fields ['reason', 'status'] depend on this function matched COBOL byte-for-byte.",
+      "uncertainty": [
+        "Only the 54 tested records are covered; other inputs may behave differently.",
+        "Field-to-function attribution comes from Gemini's mapping and is not verified by tracing."
+      ]
+    },
+    {
+      "name": "calc_fees",
+      "cobol_lines": [
+        [
+          239,
+          253
+        ]
+      ],
+      "output_fields": [
+        "fee"
+      ],
+      "summary": "Calculates monthly account fees, waiving fees for loyalty accounts over 10 years old.",
+      "python_lines": [
+        121,
+        135
+      ],
+      "status": "pass",
+      "parity_pct": 100.0,
+      "needs_review": true,
+      "reasons": [
+        "handles money",
+        "handles rounding",
+        "handles dates"
+      ],
+      "proves": "On 54 output records (normal.dat, edge_cases.dat, gemini_edge_cases.dat), every record whose fields ['fee'] depend on this function matched COBOL byte-for-byte.",
+      "uncertainty": [
+        "Only the 54 tested records are covered; other inputs may behave differently.",
+        "Field-to-function attribution comes from Gemini's mapping and is not verified by tracing.",
+        "Tests may not reach every rounding tie, truncation or overflow boundary.",
+        "Dates outside the tested set (e.g. other centuries) are not exercised."
+      ]
+    },
+    {
+      "name": "update_balance",
+      "cobol_lines": [
+        [
+          255,
+          266
+        ]
+      ],
+      "output_fields": [
+        "status",
+        "reason",
+        "new_balance"
+      ],
+      "summary": "Computes updated account balance based on interest and fees by account type.",
+      "python_lines": [
+        137,
+        148
+      ],
+      "status": "pass",
+      "parity_pct": 100.0,
+      "needs_review": true,
+      "reasons": [
+        "handles money",
+        "handles dates",
+        "handles errors"
+      ],
+      "proves": "On 54 output records (normal.dat, edge_cases.dat, gemini_edge_cases.dat), every record whose fields ['new_balance', 'reason', 'status'] depend on this function matched COBOL byte-for-byte.",
+      "uncertainty": [
+        "Only the 54 tested records are covered; other inputs may behave differently.",
+        "Field-to-function attribution comes from Gemini's mapping and is not verified by tracing.",
+        "Tests may not reach every rounding tie, truncation or overflow boundary.",
+        "Dates outside the tested set (e.g. other centuries) are not exercised."
+      ]
+    },
+    {
+      "name": "write_detail",
+      "cobol_lines": [
+        [
+          268,
+          288
+        ]
+      ],
+      "output_fields": [
+        "cust_id",
+        "status",
+        "reason",
+        "interest",
+        "fee",
+        "new_balance",
+        "trailer_ok",
+        "trailer_ov",
+        "trailer_rj",
+        "trailer_interest",
+        "trailer_fee"
+      ],
+      "summary": "Formats detail output record and updates running counters and summary totals.",
+      "python_lines": [
+        150,
+        176
+      ],
+      "status": "pass",
+      "parity_pct": 100.0,
+      "needs_review": true,
+      "reasons": [
+        "handles money",
+        "handles dates",
+        "handles errors"
+      ],
+      "proves": "On 54 output records (normal.dat, edge_cases.dat, gemini_edge_cases.dat), every record whose fields ['cust_id', 'fee', 'interest', 'new_balance', 'reason', 'status', 'trailer_fee', 'trailer_interest', 'trailer_ok', 'trailer_ov', 'trailer_rj'] depend on this function matched COBOL byte-for-byte.",
+      "uncertainty": [
+        "Only the 54 tested records are covered; other inputs may behave differently.",
+        "Field-to-function attribution comes from Gemini's mapping and is not verified by tracing.",
+        "Tests may not reach every rounding tie, truncation or overflow boundary.",
+        "Dates outside the tested set (e.g. other centuries) are not exercised."
+      ]
+    },
+    {
+      "name": "write_trailer",
+      "cobol_lines": [
+        [
+          290,
+          297
+        ]
+      ],
+      "output_fields": [
+        "trailer_read",
+        "trailer_ok",
+        "trailer_ov",
+        "trailer_rj",
+        "trailer_interest",
+        "trailer_fee"
+      ],
+      "summary": "Formats and writes the final summary trailer line.",
+      "python_lines": [
+        198,
+        207
+      ],
+      "status": "pass",
+      "parity_pct": 100.0,
+      "needs_review": true,
+      "reasons": [
+        "handles money",
+        "handles errors"
+      ],
+      "proves": "On 54 output records (normal.dat, edge_cases.dat, gemini_edge_cases.dat), every record whose fields ['trailer_fee', 'trailer_interest', 'trailer_ok', 'trailer_ov', 'trailer_read', 'trailer_rj'] depend on this function matched COBOL byte-for-byte.",
+      "uncertainty": [
+        "Only the 54 tested records are covered; other inputs may behave differently.",
+        "Field-to-function attribution comes from Gemini's mapping and is not verified by tracing.",
+        "Tests may not reach every rounding tie, truncation or overflow boundary."
+      ]
+    },
+    {
+      "name": "close_files",
+      "cobol_lines": [
+        [
+          299,
+          301
+        ]
+      ],
+      "output_fields": [],
+      "summary": "Closes open input and output file handles.",
+      "python_lines": [
+        226,
+        229
+      ],
+      "status": "unverified",
+      "parity_pct": 100.0,
+      "needs_review": true,
+      "reasons": [
+        "unverified: no output field is attributed to it, so no check covers it"
+      ],
+      "proves": "Nothing: no executed check can be attributed to this function.",
+      "uncertainty": [
+        "Only the 54 tested records are covered; other inputs may behave differently.",
+        "Field-to-function attribution comes from Gemini's mapping and is not verified by tracing."
+      ]
+    }
+  ],
+  "cobol_source": "       IDENTIFICATION DIVISION.\n       PROGRAM-ID. INTCALC.\n      *================================================================\n      * INTCALC - month-end interest and fee batch (synthetic sample)\n      * Written from scratch for the ParityLens prototype. MIT licence.\n      * CUSTIN -> one result line per record + trailer -> RPTOUT.\n      * Input record (35 bytes):\n      *   1-8   customer id            X(8)\n      *   9     account type           X      S=savings C=checking L=loan\n      *   10-19 balance                S9(7)V99 sign leading separate\n      *   20-24 annual rate            9V9999   e.g. 00350 = 3.5%\n      *   25-32 open date              9(8)     YYYYMMDD\n      *   33-35 days in period         9(3)\n      *================================================================\n       ENVIRONMENT DIVISION.\n       INPUT-OUTPUT SECTION.\n       FILE-CONTROL.\n           SELECT CUST-FILE ASSIGN TO \"CUSTIN\"\n               ORGANIZATION IS LINE SEQUENTIAL\n               FILE STATUS IS WS-IN-STATUS.\n           SELECT RPT-FILE ASSIGN TO \"RPTOUT\"\n               ORGANIZATION IS LINE SEQUENTIAL\n               FILE STATUS IS WS-OUT-STATUS.\n\n       DATA DIVISION.\n       FILE SECTION.\n       FD  CUST-FILE.\n       01  CUST-REC.\n           05 CR-CUST-ID          PIC X(8).\n           05 CR-ACCT-TYPE        PIC X.\n           05 CR-BALANCE          PIC S9(7)V99\n                                  SIGN IS LEADING SEPARATE.\n           05 CR-RATE             PIC 9V9999.\n           05 CR-OPEN-DATE.\n              10 CR-OPEN-YYYY     PIC 9(4).\n              10 CR-OPEN-MM       PIC 99.\n              10 CR-OPEN-DD       PIC 99.\n           05 CR-OPEN-DATE-N REDEFINES CR-OPEN-DATE PIC 9(8).\n           05 CR-DAYS             PIC 9(3).\n       FD  RPT-FILE.\n       01  RPT-REC                PIC X(100).\n\n       WORKING-STORAGE SECTION.\n       01  WS-IN-STATUS           PIC XX.\n       01  WS-OUT-STATUS          PIC XX.\n       01  WS-EOF-FLAG            PIC X VALUE \"N\".\n           88 END-OF-FILE         VALUE \"Y\".\n      * Fixed run date keeps the batch deterministic for parity runs.\n       01  WS-RUN-DATE            PIC 9(8) VALUE 20261130.\n       01  WS-LOYALTY-CUTOFF      PIC 9(8) VALUE 20161130.\n       01  WS-REC-STATUS          PIC XX.\n       01  WS-REASON              PIC XX.\n       01  WS-EFF-RATE            PIC S99V9(4)  COMP-3.\n       01  WS-DAILY-RATE          PIC S9V9(8)   COMP-3.\n       01  WS-INTEREST            PIC S9(7)V99  COMP-3.\n       01  WS-FEE                 PIC S9(5)V99  COMP-3.\n       01  WS-NEW-BAL             PIC S9(7)V99  COMP-3.\n       01  WS-DIM                 PIC 99.\n       01  WS-LEAP                PIC X.\n       01  WS-COUNTERS.\n           05 WS-CNT-READ         PIC 9(6) VALUE 0.\n           05 WS-CNT-OK           PIC 9(6) VALUE 0.\n           05 WS-CNT-OV           PIC 9(6) VALUE 0.\n           05 WS-CNT-RJ           PIC 9(6) VALUE 0.\n       01  WS-TOT-INTEREST        PIC S9(11)V99 COMP-3 VALUE 0.\n       01  WS-TOT-FEES            PIC S9(11)V99 COMP-3 VALUE 0.\n       01  WS-DETAIL-LINE.\n           05 DL-CUST-ID          PIC X(8).\n           05 FILLER              PIC X VALUE SPACE.\n           05 DL-STATUS           PIC XX.\n           05 FILLER              PIC X VALUE SPACE.\n           05 DL-REASON           PIC XX.\n           05 FILLER              PIC X VALUE SPACE.\n           05 DL-INTEREST         PIC -(8)9.99.\n           05 FILLER              PIC X VALUE SPACE.\n           05 DL-FEE              PIC -(8)9.99.\n           05 FILLER              PIC X VALUE SPACE.\n           05 DL-NEW-BAL          PIC -(8)9.99.\n       01  WS-TRAILER-LINE.\n           05 FILLER              PIC X(8) VALUE \"TRAILER \".\n           05 FILLER              PIC X(5) VALUE \"READ=\".\n           05 TL-READ             PIC 9(6).\n           05 FILLER              PIC X(4) VALUE \" OK=\".\n           05 TL-OK               PIC 9(6).\n           05 FILLER              PIC X(4) VALUE \" OV=\".\n           05 TL-OV               PIC 9(6).\n           05 FILLER              PIC X(4) VALUE \" RJ=\".\n           05 TL-RJ               PIC 9(6).\n           05 FILLER              PIC X(5) VALUE \" INT=\".\n           05 TL-INTEREST         PIC -(11)9.99.\n           05 FILLER              PIC X(5) VALUE \" FEE=\".\n           05 TL-FEES             PIC -(11)9.99.\n\n       PROCEDURE DIVISION.\n       0000-MAIN.\n           PERFORM 1000-OPEN-FILES\n           PERFORM 2000-READ-CUST\n           PERFORM UNTIL END-OF-FILE\n               PERFORM 3000-PROCESS-RECORD\n               PERFORM 2000-READ-CUST\n           END-PERFORM\n           PERFORM 8000-WRITE-TRAILER\n           PERFORM 9000-CLOSE-FILES\n           STOP RUN.\n\n       1000-OPEN-FILES.\n           OPEN INPUT CUST-FILE\n           IF WS-IN-STATUS NOT = \"00\"\n               DISPLAY \"INTCALC: CANNOT OPEN INPUT, STATUS=\"\n                       WS-IN-STATUS\n               MOVE 12 TO RETURN-CODE\n               STOP RUN\n           END-IF\n           OPEN OUTPUT RPT-FILE\n           IF WS-OUT-STATUS NOT = \"00\"\n               DISPLAY \"INTCALC: CANNOT OPEN OUTPUT, STATUS=\"\n                       WS-OUT-STATUS\n               CLOSE CUST-FILE\n               MOVE 12 TO RETURN-CODE\n               STOP RUN\n           END-IF.\n\n       2000-READ-CUST.\n           READ CUST-FILE\n               AT END\n                   SET END-OF-FILE TO TRUE\n           END-READ\n           IF NOT END-OF-FILE\n               IF WS-IN-STATUS = \"00\" OR \"04\" OR \"06\"\n                   ADD 1 TO WS-CNT-READ\n               ELSE\n                   DISPLAY \"INTCALC: READ ERROR, STATUS=\" WS-IN-STATUS\n                   MOVE 16 TO RETURN-CODE\n                   SET END-OF-FILE TO TRUE\n               END-IF\n           END-IF.\n\n       3000-PROCESS-RECORD.\n           MOVE \"OK\" TO WS-REC-STATUS\n           MOVE SPACES TO WS-REASON\n           MOVE ZERO TO WS-INTEREST WS-FEE WS-NEW-BAL\n           PERFORM 3100-VALIDATE-RECORD\n           IF WS-REC-STATUS = \"OK\"\n               PERFORM 4000-CALC-INTEREST\n           END-IF\n           IF WS-REC-STATUS = \"OK\"\n               PERFORM 5000-CALC-FEES\n           END-IF\n           IF WS-REC-STATUS = \"OK\"\n               PERFORM 6000-UPDATE-BALANCE\n           END-IF\n           PERFORM 7000-WRITE-DETAIL.\n\n      * Bad-record path: file status 04/06 (record length) and field\n      * checks reject the record with a reason code instead of abending.\n       3100-VALIDATE-RECORD.\n           EVALUATE TRUE\n               WHEN WS-IN-STATUS = \"04\" OR WS-IN-STATUS = \"06\"\n                   MOVE \"LN\" TO WS-REASON\n               WHEN CR-BALANCE NOT NUMERIC\n                 OR CR-RATE NOT NUMERIC\n                 OR CR-DAYS NOT NUMERIC\n                   MOVE \"NM\" TO WS-REASON\n               WHEN CR-ACCT-TYPE NOT = \"S\" AND NOT = \"C\" AND NOT = \"L\"\n                   MOVE \"AT\" TO WS-REASON\n               WHEN CR-OPEN-DATE-N NOT NUMERIC\n                   MOVE \"DT\" TO WS-REASON\n               WHEN OTHER\n                   PERFORM 3200-VALIDATE-DATE\n           END-EVALUATE\n           IF WS-REASON NOT = SPACES\n               MOVE \"RJ\" TO WS-REC-STATUS\n           END-IF.\n\n       3200-VALIDATE-DATE.\n           IF CR-OPEN-YYYY < 1900 OR CR-OPEN-MM < 1 OR CR-OPEN-MM > 12\n               MOVE \"DT\" TO WS-REASON\n           ELSE\n               PERFORM 3300-DAYS-IN-MONTH\n               IF CR-OPEN-DD < 1 OR CR-OPEN-DD > WS-DIM\n                   MOVE \"DT\" TO WS-REASON\n               ELSE\n                   IF CR-OPEN-DATE-N > WS-RUN-DATE\n                       MOVE \"FD\" TO WS-REASON\n                   END-IF\n               END-IF\n           END-IF.\n\n       3300-DAYS-IN-MONTH.\n           EVALUATE CR-OPEN-MM\n               WHEN 2\n                   PERFORM 3400-CHECK-LEAP\n                   IF WS-LEAP = \"Y\"\n                       MOVE 29 TO WS-DIM\n                   ELSE\n                       MOVE 28 TO WS-DIM\n                   END-IF\n               WHEN 4 WHEN 6 WHEN 9 WHEN 11\n                   MOVE 30 TO WS-DIM\n               WHEN OTHER\n                   MOVE 31 TO WS-DIM\n           END-EVALUATE.\n\n       3400-CHECK-LEAP.\n           MOVE \"N\" TO WS-LEAP\n           IF FUNCTION MOD(CR-OPEN-YYYY, 4) = 0\n               MOVE \"Y\" TO WS-LEAP\n               IF FUNCTION MOD(CR-OPEN-YYYY, 100) = 0\n                  AND FUNCTION MOD(CR-OPEN-YYYY, 400) NOT = 0\n                   MOVE \"N\" TO WS-LEAP\n               END-IF\n           END-IF.\n\n       4000-CALC-INTEREST.\n           MOVE CR-RATE TO WS-EFF-RATE\n           IF CR-ACCT-TYPE = \"S\" AND CR-BALANCE >= 50000.00\n               ADD 0.0025 TO WS-EFF-RATE\n           END-IF\n      *    Daily rate is deliberately truncated (no ROUNDED) to 8 dp.\n           COMPUTE WS-DAILY-RATE = WS-EFF-RATE / 365\n           IF CR-ACCT-TYPE = \"C\" AND CR-BALANCE < 0\n      *        Overdraft charge: flat 1.5% of the (negative) balance.\n               COMPUTE WS-INTEREST ROUNDED = CR-BALANCE * 0.015\n                   ON SIZE ERROR\n                       PERFORM 4900-SIZE-ERROR\n               END-COMPUTE\n           ELSE\n               COMPUTE WS-INTEREST ROUNDED =\n                       CR-BALANCE * WS-DAILY-RATE * CR-DAYS\n                   ON SIZE ERROR\n                       PERFORM 4900-SIZE-ERROR\n               END-COMPUTE\n           END-IF.\n\n       4900-SIZE-ERROR.\n           MOVE \"OV\" TO WS-REC-STATUS\n           MOVE \"SZ\" TO WS-REASON.\n\n       5000-CALC-FEES.\n           EVALUATE TRUE\n               WHEN CR-ACCT-TYPE = \"C\" AND CR-BALANCE < 0\n                   MOVE 25.00 TO WS-FEE\n               WHEN CR-ACCT-TYPE = \"C\" AND CR-BALANCE < 1000.00\n                   MOVE 2.50 TO WS-FEE\n               WHEN CR-ACCT-TYPE = \"L\"\n                   COMPUTE WS-FEE ROUNDED = CR-BALANCE * 0.005\n               WHEN OTHER\n                   MOVE ZERO TO WS-FEE\n           END-EVALUATE\n      *    Loyalty: accounts open 10+ years pay no fees.\n           IF CR-OPEN-DATE-N <= WS-LOYALTY-CUTOFF\n               MOVE ZERO TO WS-FEE\n           END-IF.\n\n       6000-UPDATE-BALANCE.\n           IF CR-ACCT-TYPE = \"L\"\n               COMPUTE WS-NEW-BAL = CR-BALANCE + WS-INTEREST + WS-FEE\n                   ON SIZE ERROR\n                       PERFORM 4900-SIZE-ERROR\n               END-COMPUTE\n           ELSE\n               COMPUTE WS-NEW-BAL = CR-BALANCE + WS-INTEREST - WS-FEE\n                   ON SIZE ERROR\n                       PERFORM 4900-SIZE-ERROR\n               END-COMPUTE\n           END-IF.\n\n       7000-WRITE-DETAIL.\n           MOVE CR-CUST-ID TO DL-CUST-ID\n           MOVE WS-REC-STATUS TO DL-STATUS\n           MOVE WS-REASON TO DL-REASON\n           EVALUATE WS-REC-STATUS\n               WHEN \"OK\"\n                   ADD 1 TO WS-CNT-OK\n                   ADD WS-INTEREST TO WS-TOT-INTEREST\n                   ADD WS-FEE TO WS-TOT-FEES\n                   MOVE WS-INTEREST TO DL-INTEREST\n                   MOVE WS-FEE TO DL-FEE\n                   MOVE WS-NEW-BAL TO DL-NEW-BAL\n               WHEN \"OV\"\n                   ADD 1 TO WS-CNT-OV\n                   MOVE ZERO TO DL-INTEREST DL-FEE\n                   MOVE CR-BALANCE TO DL-NEW-BAL\n               WHEN OTHER\n                   ADD 1 TO WS-CNT-RJ\n                   MOVE ZERO TO DL-INTEREST DL-FEE DL-NEW-BAL\n           END-EVALUATE\n           WRITE RPT-REC FROM WS-DETAIL-LINE.\n\n       8000-WRITE-TRAILER.\n           MOVE WS-CNT-READ TO TL-READ\n           MOVE WS-CNT-OK TO TL-OK\n           MOVE WS-CNT-OV TO TL-OV\n           MOVE WS-CNT-RJ TO TL-RJ\n           MOVE WS-TOT-INTEREST TO TL-INTEREST\n           MOVE WS-TOT-FEES TO TL-FEES\n           WRITE RPT-REC FROM WS-TRAILER-LINE.\n\n       9000-CLOSE-FILES.\n           CLOSE CUST-FILE\n           CLOSE RPT-FILE.\n",
+  "inputs": [
+    "normal.dat",
+    "edge_cases.dat"
+  ],
+  "time_to_parity_s": 205.67,
+  "cobol_outputs": {
+    "normal.dat": [
+      "C0000001 OK           35.96         0.00     12535.96",
+      "C0000002 OK          286.63         0.00     75286.63",
+      "C0000003 OK            0.70         2.50       848.20",
+      "C0000004 OK            4.26         0.00      3461.04",
+      "C0000005 OK           -1.85        25.00      -150.30",
+      "C0000006 OK          143.63       125.00     25268.63",
+      "C0000007 OK          699.41         0.00    150699.91",
+      "C0000008 OK            0.00         0.00         0.00",
+      "C0000009 OK           27.50         0.00      1027.49",
+      "C0000010 OK            0.92         0.00      1000.92",
+      "C0000011 OK          164.37         0.00     50164.36",
+      "C0000012 OK           38.05         6.17      1278.78",
+      "C0000013 OK           30.81         0.00     50030.81",
+      "C0000014 OK            1.00         0.00       334.33",
+      "C0000015 OK         3061.68      4382.72    883987.61",
+      "TRAILER READ=000015 OK=000015 OV=000000 RJ=000000 INT=        4493.07 FEE=        4541.39"
+    ],
+    "edge_cases.dat": [
+      "E0000001 OK            0.00         5.01      1006.01",
+      "E0000002 OK           -0.05        25.00       -28.05",
+      "E0000003 OK            0.00        15.02      3018.02",
+      "E0000004 OV SZ         0.00         0.00   9999999.99",
+      "E0000005 OV SZ         0.00         0.00   9999999.99",
+      "E0000006 OK           -2.05         0.00      -502.05",
+      "E0000007 RJ DT         0.00         0.00         0.00",
+      "E0000008 RJ DT         0.00         0.00         0.00",
+      "E0000009 OK           28.77         0.00     10028.77",
+      "E0000010 RJ DT         0.00         0.00         0.00",
+      "E0000011 RJ DT         0.00         0.00         0.00",
+      "E0000012 RJ FD         0.00         0.00         0.00",
+      "E0000013 RJ AT         0.00         0.00         0.00",
+      "E0000014 RJ NM         0.00         0.00         0.00",
+      "E0000015 RJ NM         0.00         0.00         0.00",
+      "E0000016 RJ NM         0.00         0.00         0.00",
+      "E0000017 RJ LN         0.00         0.00         0.00",
+      "EXTRA    RJ NM         0.00         0.00         0.00",
+      "         RJ NM         0.00         0.00         0.00",
+      "E0000019 RJ DT         0.00         0.00         0.00",
+      "E0000020 OK            0.82         0.00      1000.81",
+      "E0000021 OK           10.26         0.00     50010.26",
+      "E0000022 OK           -2.47        -5.01     -1008.48",
+      "TRAILER READ=000023 OK=000008 OV=000002 RJ=000013 INT=          35.28 FEE=          40.02"
+    ],
+    "gemini_edge_cases.dat": [
+      "C0000006 OK            0.02         0.13        25.15",
+      "C0000007 OK           -7.50        25.00      -532.50",
+      "C0000008 OV SZ         0.00         0.00   9999999.99",
+      "C0000009 OK            0.82         0.00      1000.82",
+      "C0000010 RJ DT         0.00         0.00         0.00",
+      "C0000011 RJ DT         0.00         0.00         0.00",
+      "C0000012 OK            0.82         0.00      1000.82",
+      "C0000013 RJ FD         0.00         0.00         0.00",
+      "C0000014 RJ AT         0.00         0.00         0.00",
+      "C0000015 RJ NM         0.00         0.00         0.00",
+      "C0000016 RJ NM         0.00         0.00         0.00",
+      "C0000017 OK          154.10         0.00     50154.10",
+      "C0000018 OK            0.41         0.00       500.41",
+      "TRAILER READ=000013 OK=000006 OV=000001 RJ=000006 INT=         148.67 FEE=          25.13"
+    ]
+  },
+  "code": "import sys\nfrom decimal import Decimal, ROUND_HALF_UP, ROUND_DOWN\n\n# Global counters and totals matching COBOL WORKING-STORAGE\nws_cnt_read = 0\nws_cnt_ok = 0\nws_cnt_ov = 0\nws_cnt_rj = 0\nws_tot_interest = Decimal('0.00')\nws_tot_fees = Decimal('0.00')\n\nWS_RUN_DATE = 20261130\nWS_LOYALTY_CUTOFF = 20161130\ncurrent_line = None\n\ndef format_cobol_minus(val: Decimal, int_places: int) -> str:\n    \"\"\"Formats a Decimal value matching COBOL PIC -(int_places)9.99 pattern.\"\"\"\n    is_neg = val < 0\n    abs_val = abs(val).quantize(Decimal('0.01'))\n    s = f\"{abs_val:.2f}\"\n    int_str, frac_str = s.split('.')\n    num_str = f\"-{int_str}\" if is_neg else int_str\n    total_int_width = int_places + 1\n    formatted_int = num_str.rjust(total_int_width)\n    return f\"{formatted_int}.{frac_str}\"\n\n# COBOL 204-212: 3400-CHECK-LEAP\ndef check_leap(open_yyyy: int) -> str:\n    ws_leap = \"N\"\n    if open_yyyy % 4 == 0:\n        ws_leap = \"Y\"\n        if open_yyyy % 100 == 0 and open_yyyy % 400 != 0:\n            ws_leap = \"N\"\n    return ws_leap\n\n# COBOL 189-202: 3300-DAYS-IN-MONTH\ndef days_in_month(open_mm: int, open_yyyy: int) -> int:\n    if open_mm == 2:\n        ws_leap = check_leap(open_yyyy)\n        return 29 if ws_leap == \"Y\" else 28\n    elif open_mm in (4, 6, 9, 11):\n        return 30\n    else:\n        return 31\n\n# COBOL 175-187: 3200-VALIDATE-DATE\ndef validate_date(open_yyyy: int, open_mm: int, open_dd: int, open_date_n: int) -> str:\n    if open_yyyy < 1900 or open_mm < 1 or open_mm > 12:\n        return \"DT\"\n    dim = days_in_month(open_mm, open_yyyy)\n    if open_dd < 1 or open_dd > dim:\n        return \"DT\"\n    if open_date_n > WS_RUN_DATE:\n        return \"FD\"\n    return \"  \"\n\n# COBOL 156-174: 3100-VALIDATE-RECORD\ndef validate_record(rec_str: str, in_status: str) -> tuple[str, str, Decimal, Decimal, int, int]:\n    ws_reason = \"  \"\n    balance = Decimal('0.00')\n    rate = Decimal('0.0000')\n    days = 0\n    open_date_n = 0\n\n    if in_status in (\"04\", \"06\"):\n        ws_reason = \"LN\"\n    else:\n        raw_bal = rec_str[9:19]\n        raw_rate = rec_str[19:24]\n        raw_date = rec_str[24:32]\n        raw_days = rec_str[32:35]\n        acct_type = rec_str[8:9]\n\n        bal_ok = len(raw_bal) == 10 and raw_bal[0] in ('+', '-') and raw_bal[1:].isdigit()\n        rate_ok = len(raw_rate) == 5 and raw_rate.isdigit()\n        days_ok = len(raw_days) == 3 and raw_days.isdigit()\n\n        if not (bal_ok and rate_ok and days_ok):\n            ws_reason = \"NM\"\n        elif acct_type not in (\"S\", \"C\", \"L\"):\n            ws_reason = \"AT\"\n        elif not (len(raw_date) == 8 and raw_date.isdigit()):\n            ws_reason = \"DT\"\n        else:\n            open_yyyy = int(raw_date[0:4])\n            open_mm = int(raw_date[4:6])\n            open_dd = int(raw_date[6:8])\n            open_date_n = int(raw_date)\n            ws_reason = validate_date(open_yyyy, open_mm, open_dd, open_date_n)\n\n            balance = Decimal(raw_bal[0] + raw_bal[1:8] + '.' + raw_bal[8:10])\n            rate = Decimal(raw_rate[0] + '.' + raw_rate[1:])\n            days = int(raw_days)\n\n    rec_status = \"RJ\" if ws_reason != \"  \" else \"OK\"\n    return rec_status, ws_reason, balance, rate, days, open_date_n\n\n# COBOL 235-237: 4900-SIZE-ERROR\ndef size_error() -> tuple[str, str]:\n    return \"OV\", \"SZ\"\n\n# COBOL 214-233: 4000-CALC-INTEREST\ndef calc_interest(cr_rate: Decimal, cr_acct_type: str, cr_balance: Decimal, cr_days: int) -> tuple[str, str, Decimal]:\n    ws_eff_rate = cr_rate\n    if cr_acct_type == \"S\" and cr_balance >= Decimal('50000.00'):\n        ws_eff_rate += Decimal('0.0025')\n\n    ws_daily_rate = (ws_eff_rate / Decimal('365')).quantize(Decimal('0.00000001'), rounding=ROUND_DOWN)\n\n    if cr_acct_type == \"C\" and cr_balance < 0:\n        interest = (cr_balance * Decimal('0.015')).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)\n    else:\n        interest = (cr_balance * ws_daily_rate * Decimal(cr_days)).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)\n\n    if abs(interest) > Decimal('9999999.99'):\n        status, reason = size_error()\n        return status, reason, Decimal('0.00')\n\n    return \"OK\", \"  \", interest\n\n# COBOL 239-253: 5000-CALC-FEES\ndef calc_fees(cr_acct_type: str, cr_balance: Decimal, cr_open_date_n: int) -> Decimal:\n    if cr_acct_type == \"C\" and cr_balance < 0:\n        ws_fee = Decimal('25.00')\n    elif cr_acct_type == \"C\" and cr_balance < Decimal('1000.00'):\n        ws_fee = Decimal('2.50')\n    elif cr_acct_type == \"L\":\n        ws_fee = (cr_balance * Decimal('0.005')).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)\n    else:\n        ws_fee = Decimal('0.00')\n\n    if cr_open_date_n <= WS_LOYALTY_CUTOFF:\n        ws_fee = Decimal('0.00')\n\n    return ws_fee\n\n# COBOL 255-266: 6000-UPDATE-BALANCE\ndef update_balance(cr_acct_type: str, cr_balance: Decimal, ws_interest: Decimal, ws_fee: Decimal) -> tuple[str, str, Decimal]:\n    if cr_acct_type == \"L\":\n        ws_new_bal = cr_balance + ws_interest + ws_fee\n    else:\n        ws_new_bal = cr_balance + ws_interest - ws_fee\n\n    if abs(ws_new_bal) > Decimal('9999999.99'):\n        status, reason = size_error()\n        return status, reason, Decimal('0.00')\n\n    return \"OK\", \"  \", ws_new_bal\n\n# COBOL 268-288: 7000-WRITE-DETAIL\ndef write_detail(cust_id: str, status: str, reason: str, balance: Decimal, interest: Decimal, fee: Decimal, new_bal: Decimal) -> str:\n    global ws_cnt_ok, ws_cnt_ov, ws_cnt_rj, ws_tot_interest, ws_tot_fees\n    dl_cust_id = cust_id.ljust(8)[:8]\n    dl_status = status.ljust(2)[:2]\n    dl_reason = reason.ljust(2)[:2]\n\n    if status == \"OK\":\n        ws_cnt_ok += 1\n        ws_tot_interest += interest\n        ws_tot_fees += fee\n        dl_interest = format_cobol_minus(interest, 8)\n        dl_fee = format_cobol_minus(fee, 8)\n        dl_new_bal = format_cobol_minus(new_bal, 8)\n    elif status == \"OV\":\n        ws_cnt_ov += 1\n        dl_interest = format_cobol_minus(Decimal('0.00'), 8)\n        dl_fee = format_cobol_minus(Decimal('0.00'), 8)\n        dl_new_bal = format_cobol_minus(balance, 8)\n    else:\n        ws_cnt_rj += 1\n        dl_interest = format_cobol_minus(Decimal('0.00'), 8)\n        dl_fee = format_cobol_minus(Decimal('0.00'), 8)\n        dl_new_bal = format_cobol_minus(Decimal('0.00'), 8)\n\n    line = f\"{dl_cust_id} {dl_status} {dl_reason} {dl_interest} {dl_fee} {dl_new_bal}\"\n    return line.rstrip(' ') + '\\n'\n\n# COBOL 138-152: 3000-PROCESS-RECORD\ndef process_record(line_str: str, in_status: str) -> str:\n    rec_str = line_str[:35].ljust(35)\n    cust_id = rec_str[0:8]\n    acct_type = rec_str[8:9]\n\n    rec_status, reason, balance, rate, days, open_date_n = validate_record(rec_str, in_status)\n    interest = Decimal('0.00')\n    fee = Decimal('0.00')\n    new_bal = Decimal('0.00')\n\n    if rec_status == \"OK\":\n        rec_status, reason, interest = calc_interest(rate, acct_type, balance, days)\n    if rec_status == \"OK\":\n        fee = calc_fees(acct_type, balance, open_date_n)\n    if rec_status == \"OK\":\n        rec_status, reason, new_bal = update_balance(acct_type, balance, interest, fee)\n\n    return write_detail(cust_id, rec_status, reason, balance, interest, fee, new_bal)\n\n# COBOL 290-297: 8000-WRITE-TRAILER\ndef write_trailer() -> str:\n    tl_read = f\"{ws_cnt_read:06d}\"\n    tl_ok = f\"{ws_cnt_ok:06d}\"\n    tl_ov = f\"{ws_cnt_ov:06d}\"\n    tl_rj = f\"{ws_cnt_rj:06d}\"\n    tl_int = format_cobol_minus(ws_tot_interest, 11)\n    tl_fee = format_cobol_minus(ws_tot_fees, 11)\n    line = f\"TRAILER READ={tl_read} OK={tl_ok} OV={tl_ov} RJ={tl_rj} INT={tl_int} FEE={tl_fee}\"\n    return line.rstrip(' ') + '\\n'\n\n# COBOL 106-121: 1000-OPEN-FILES\ndef open_files(input_path: str, output_path: str):\n    try:\n        infile = open(input_path, 'r', newline='')\n    except Exception:\n        print(\"INTCALC: CANNOT OPEN INPUT, STATUS=35\")\n        sys.exit(12)\n\n    try:\n        outfile = open(output_path, 'w', newline='')\n    except Exception:\n        print(\"INTCALC: CANNOT OPEN OUTPUT, STATUS=30\")\n        infile.close()\n        sys.exit(12)\n\n    return infile, outfile\n\n# COBOL 299-301: 9000-CLOSE-FILES\ndef close_files(infile, outfile):\n    infile.close()\n    outfile.close()\n\n# COBOL 123-136: 2000-READ-CUST\ndef read_cust(infile):\n    global ws_cnt_read, current_line\n    if current_line is None:\n        line = infile.readline()\n        if not line:\n            return None, \"EOF\"\n        if line.endswith('\\n'):\n            line = line[:-1]\n            if line.endswith('\\r'):\n                line = line[:-1]\n        current_line = line\n\n    ws_cnt_read += 1\n    if len(current_line) > 35:\n        rec_str = current_line[:35]\n        current_line = current_line[35:]\n        return rec_str, \"04\"\n    else:\n        rec_str = current_line.ljust(35)\n        current_line = None\n        return rec_str, \"00\"\n\n# COBOL 095-104: 0000-MAIN\ndef main():\n    if len(sys.argv) < 3:\n        sys.exit(1)\n    input_path = sys.argv[1]\n    output_path = sys.argv[2]\n\n    infile, outfile = open_files(input_path, output_path)\n\n    raw_line, status = read_cust(infile)\n    while status != \"EOF\":\n        out_line = process_record(raw_line, status)\n        outfile.write(out_line)\n        raw_line, status = read_cust(infile)\n\n    trailer = write_trailer()\n    outfile.write(trailer)\n    close_files(infile, outfile)\n\nif __name__ == '__main__':\n    main()\n",
+  "usage": {
+    "input_tokens": 29734,
+    "output_tokens": 43489,
+    "calls": 4,
+    "retries": 0,
+    "est_cost_usd": 0.117643
+  },
+  "gemini_log": [
+    {
+      "stage": "understand",
+      "attempt": 1,
+      "status": 200,
+      "seconds": 29.75
+    },
+    {
+      "stage": "translate",
+      "attempt": 1,
+      "status": 200,
+      "seconds": 81.2
+    },
+    {
+      "stage": "edge_cases",
+      "attempt": 1,
+      "status": 200,
+      "seconds": 20.97
+    },
+    {
+      "stage": "repair_1",
+      "attempt": 1,
+      "status": 200,
+      "seconds": 73.56
+    }
+  ],
+  "events": [
+    {
+      "t": 0.0,
+      "stage": "compile",
+      "message": "Compiling COBOL with cobc"
+    },
+    {
+      "t": 0.0,
+      "stage": "understand",
+      "message": "Gemini: extracting business rules"
+    },
+    {
+      "t": 29.75,
+      "stage": "translate",
+      "message": "Gemini: translating to Python"
+    },
+    {
+      "t": 110.95,
+      "stage": "edge_cases",
+      "message": "Gemini: generating pitfall-targeting test records"
+    },
+    {
+      "t": 131.92,
+      "stage": "run",
+      "message": "Running COBOL on 3 input file(s)"
+    },
+    {
+      "t": 131.96,
+      "stage": "verify",
+      "message": "Attempt 1: running Python and comparing records"
+    },
+    {
+      "t": 132.03,
+      "stage": "verify",
+      "message": "Attempt 1: 22/54 identical (40.74%)"
+    },
+    {
+      "t": 132.03,
+      "stage": "repair",
+      "message": "Gemini: repair attempt 1 with 32 differing record(s)"
+    },
+    {
+      "t": 205.59,
+      "stage": "verify",
+      "message": "Attempt 2: running Python and comparing records"
+    },
+    {
+      "t": 205.67,
+      "stage": "verify",
+      "message": "Attempt 2: 54/54 identical (100.0%)"
+    }
+  ],
+  "warnings": [],
+  "wall_time_s": 205.67
+}

@@ -1,0 +1,10 @@
+services:
+  paritylens:
+    build: .
+    env_file: .env          # GEMINI_API_KEY stays server-side, never baked into the image
+    ports: ["8000:8000"]
+    volumes:
+      - ./eval:/app/eval    # so `make eval` results land on the host
+    security_opt: ["no-new-privileges:true"]
+    working_dir: /app
+    command: ["python", "-m", "uvicorn", "app.main:app", "--app-dir", "backend", "--host", "0.0.0.0", "--port", "8000"]
