@@ -5,3 +5,6 @@ __pycache__/
 *.pyc
 frontend/node_modules/
 frontend/dist/
+
+# Video production files (voice recordings, rendered videos, deck with contact details)
+video/

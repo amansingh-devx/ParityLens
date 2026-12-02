@@ -1,5 +1,10 @@
 # ParityLens
 
+**▶ Demo video (4 min):** https://youtu.be/KeWfBZoWGYA · **Live prototype:** https://paritylens.onrender.com
+*(saved runs open for everyone; live runs need an access code)*
+
+CODERED'26 · Niveus Solutions · PS 01 (Legacy batch translation) · Team Ledger Lock
+
 Gemini translates a legacy COBOL batch program to Python, and ParityLens then **checks behavioural
 parity with executable tests**: the original is compiled with GnuCOBOL, both programs run on
 identical input, and their output is compared record by record.
