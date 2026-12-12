@@ -1,7 +1,10 @@
 import React, { useEffect, useMemo, useState } from 'react'
-import { CodePane, Evidence, Attempts, Rules, EdgeCases, ExportBar } from './components.jsx'
+import { CodePane, Evidence, Attempts, Rules, EdgeCases, ExportBar, Evaluation } from './components.jsx'
 import { Records } from './Records.jsx'
 import { api, checkCobolFile, checkInputFile, COBOL_EXTENSIONS, MAX_COBOL_BYTES, MAX_INPUT_BYTES } from './api.js'
+
+const TABS = ['records', 'attempts', 'rules', 'edge cases', 'evaluation']
+const tabId = t => t.replace(/\s+/g, '-')
 
 const MAX_POLL_FAILURES = 3 // consecutive failed polls tolerated (with backoff) before reporting lost contact
 
@@ -161,6 +164,16 @@ export default function App() {
   const loading = !!jobId && !job && poll.state !== 'lost' && !formError
   const fmtNum = n => (n ?? 0).toLocaleString('en-US')
 
+  // WAI-ARIA tabs: arrow keys move between tabs, Home/End jump to the ends.
+  const onTabKey = e => {
+    const i = TABS.indexOf(tab)
+    const next = { ArrowRight: (i + 1) % TABS.length, ArrowLeft: (i - 1 + TABS.length) % TABS.length, Home: 0, End: TABS.length - 1 }[e.key]
+    if (next === undefined) return
+    e.preventDefault()
+    setTab(TABS[next])
+    document.getElementById(`tab-${tabId(TABS[next])}`)?.focus()
+  }
+
   const savedCard = savedRuns.length > 0 && (
     <section className="card">
       <div className="card-head">
@@ -175,7 +188,7 @@ export default function App() {
           return (
             <div key={r.id} className={`runcard ${savedPick === r.id && result?.saved_run?.id === r.id ? 'sel' : ''}`}>
               <div className="runcard-head">
-                <span className="runcard-source">{r.source}</span>
+                <h3 className="runcard-source">{r.source}</h3>
                 <span className={`badge ${r.status === 'parity' ? 'pass' : 'fail'}`}>{r.status || 'unknown'}</span>
               </div>
               <div className="runcard-parity">
@@ -280,7 +293,7 @@ export default function App() {
       {poll.state === 'lost' && (
         <div className="card error row" role="alert">
           <span>Lost contact with the job after {MAX_POLL_FAILURES + 1} failed requests: {poll.error}</span>
-          <button onClick={() => { setPoll({ state: 'reconnecting', failures: 0, error: '' }); setPollNonce(n => n + 1) }}>Retry</button>
+          <button onClick={() => { setPoll({ state: 'reconnecting', failures: 0, error: '' }); setPollNonce(n => n + 1) }} aria-label="Retry contacting the job">Retry</button>
         </div>
       )}
 
@@ -318,7 +331,7 @@ export default function App() {
       {job && (
         <section className="card">
           <div className="card-head">
-            <h2>Progress {running && <span className="spinner" />}</h2>
+            <h2>Progress {running && <><span className="spinner" aria-hidden="true" /><span className="visually-hidden">running</span></>}</h2>
             {result?.saved_run && <span className="pill saved">Saved run from {result.saved_run.saved_at} · timings are from that run</span>}
           </div>
           <ol className="events">
@@ -342,7 +355,8 @@ export default function App() {
         <>
           <section className="kpis" aria-label="Run summary">
             <Stat label="status" value={result.status === 'parity' ? 'parity on tested inputs' : result.status} tone={result.status === 'parity' ? 'good' : 'bad'} />
-            <Stat label="parity" value={`${attempt.parity_pct}%`} sub={`${attempt.identical} / ${attempt.total} identical records`} tone={attempt.parity_pct < 100 ? 'bad' : 'good'} />
+            <Stat label="parity" value={`${attempt.parity_pct}%`} sub={`${attempt.identical} / ${attempt.total} identical records`} tone={attempt.parity_pct < 100 ? 'bad' : 'good'}
+              bar={attempt.parity_pct} />
             <Stat label="attempts" value={result.attempts.length} sub={`showing #${attempt.n}`} />
             <Stat label="time to parity" value={result.time_to_parity_s != null ? `${result.time_to_parity_s}s` : 'not reached'} tone={result.time_to_parity_s == null ? 'bad' : ''} />
             <Stat label="tokens in / out" value={`${fmtNum(result.usage.input_tokens)} / ${fmtNum(result.usage.output_tokens)}`} />
@@ -378,15 +392,20 @@ export default function App() {
           <ExportBar result={result} decisions={decisions} api={api} />
 
           <section className="card">
-            <div className="tabs">
-              {['records', 'attempts', 'rules', 'edge cases'].map(t => (
-                <button key={t} className={tab === t ? 'sel' : ''} onClick={() => setTab(t)}>{t}</button>
+            <h2 className="visually-hidden">Details</h2>
+            <div className="tabs" role="tablist" aria-label="Run details" onKeyDown={onTabKey}>
+              {TABS.map(t => (
+                <button key={t} id={`tab-${tabId(t)}`} role="tab" aria-selected={tab === t} aria-controls={`panel-${tabId(t)}`}
+                  tabIndex={tab === t ? 0 : -1} className={tab === t ? 'sel' : ''} onClick={() => setTab(t)}>{t}</button>
               ))}
             </div>
-            {tab === 'records' && <Records attempts={result.attempts} selected={result.selected_attempt} layout={result.output_layout} />}
-            {tab === 'attempts' && <Attempts attempts={result.attempts} selected={result.selected_attempt} />}
-            {tab === 'rules' && <Rules rules={result.rules} />}
-            {tab === 'edge cases' && <EdgeCases cases={result.edge_cases} />}
+            <div role="tabpanel" id={`panel-${tabId(tab)}`} aria-labelledby={`tab-${tabId(tab)}`} tabIndex={0} className="tabpanel">
+              {tab === 'records' && <Records attempts={result.attempts} selected={result.selected_attempt} layout={result.output_layout} />}
+              {tab === 'attempts' && <Attempts attempts={result.attempts} selected={result.selected_attempt} />}
+              {tab === 'rules' && <Rules rules={result.rules} />}
+              {tab === 'edge cases' && <EdgeCases cases={result.edge_cases} />}
+              {tab === 'evaluation' && <Evaluation api={api} />}
+            </div>
           </section>
         </>
       )}
@@ -394,11 +413,12 @@ export default function App() {
   )
 }
 
-function Stat({ label, value, sub, tone }) {
+function Stat({ label, value, sub, tone, bar }) {
   return (
     <div className={`stat ${tone || ''}`}>
       <div className="stat-label">{label}</div>
       <div className="v">{value}</div>
+      {bar != null && <div className="bar" role="img" aria-label={`${bar}% parity`}><span style={{ width: `${bar}%` }} className={bar === 100 ? 'full' : ''} /></div>}
       {sub && <div className="stat-sub">{sub}</div>}
     </div>
   )

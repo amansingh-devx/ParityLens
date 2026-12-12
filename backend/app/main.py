@@ -1,6 +1,8 @@
 """FastAPI service. The Gemini key never leaves the server: no endpoint returns it."""
 import ast
+import csv
 import hmac
+import os
 import json
 import shutil
 import threading
@@ -147,6 +149,19 @@ def open_run(run_id: str):
     job_id = uuid.uuid4().hex[:12]
     JOBS[job_id] = {"id": job_id, "state": "done", "events": result.get("events", []), "result": result, "pipeline": None}
     return {"job_id": job_id}
+
+
+@app.get("/api/eval")
+def eval_results():
+    """Read-only: the rows of eval/results.csv (same path eval/evaluate.py writes). [] if missing."""
+    path = Path(os.getenv("EVAL_CSV", config.ROOT / "eval" / "results.csv"))
+    if not path.is_file():
+        return []
+    secrets = [s for s in (config.GEMINI_API_KEY, config.ACCESS_CODE) if s]
+    with path.open(newline="") as f:
+        rows = list(csv.DictReader(f))
+    # Defensive: never echo a configured secret even if one ended up in an error message.
+    return [{k: ("[redacted]" if any(x in (v or "") for x in secrets) else v) for k, v in row.items() if k} for row in rows]
 
 
 class VerifyBody(BaseModel):

@@ -336,3 +336,33 @@ mark.add, code.add { background: var(--okbg); color: var(--ok); }
   .evidence-pct { margin-left: 0; }
   .sk-row { grid-template-columns: 1fr 1fr; }
 }
+
+/* ============================================================ Group B */
+:root { --chart-bar: #3b5bdb; }
+@media (prefers-color-scheme: dark) { :root { --chart-bar: #6f8cff; } }  /* validated against the dark card surface */
+.stat .bar { margin-top: var(--s2); }
+.bar.slim { height: 4px; margin-top: 4px; min-width: 90px; }
+.bar > span:not(.full) { background: var(--bad); }
+.runcard-source { font-size: var(--fs-base); }
+
+.chart { margin: 0 0 var(--s4); padding: var(--s3) var(--s4); border: 1px solid var(--line); border-radius: var(--r-md); background: var(--card-2); }
+.chart-title { font-weight: 650; margin-bottom: var(--s2); }
+.chart svg { display: block; max-width: 100%; height: auto; overflow: visible; }
+.chart .grid { stroke: var(--line); stroke-width: 1; }
+.chart .axis { stroke: var(--line-strong); stroke-width: 1; }
+.chart .tick { fill: var(--muted); font-size: 12.5px; font-family: var(--font); }
+.chart .vlabel { fill: var(--ink); font-size: 14px; font-weight: 700; font-family: var(--font); }
+.chart .bar { fill: var(--chart-bar); }
+.chart .hit { fill: transparent; }
+.chart .col { cursor: default; outline: none; }
+.chart .col.on .hit { fill: var(--hover); }
+.chart .col:focus-visible .hit { stroke: var(--accent); stroke-width: 2; }
+.chart-readout { font-size: var(--fs-sm); min-height: 1.5em; margin-top: var(--s1); }
+
+button.attempt-row { display: flex; width: calc(100% + 12px); text-align: left; border: none; background: none; font-size: var(--fs-base); font-weight: normal; }
+button.attempt-row:hover:not(:disabled) { background: var(--hover); border: none; }
+.tabpanel:focus-visible { outline-offset: 6px; }
+.nowrap { white-space: nowrap; }
+.evaltable td { vertical-align: middle; }
+.badge.method-pl { background: var(--accent-soft); color: var(--accent); border-color: var(--accent-line); text-transform: none; letter-spacing: 0; }
+.badge.neutral { text-transform: none; letter-spacing: 0; }
