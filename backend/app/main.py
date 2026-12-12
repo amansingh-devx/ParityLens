@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import config, pipeline, runner
+from . import config, diff, pipeline, runner
 
 app = FastAPI(title="ParityLens")
 JOBS: dict[str, dict] = {}
@@ -142,6 +142,7 @@ def open_run(run_id: str):
     if not path:
         raise HTTPException(404, "Unknown saved run")
     result = json.loads(path.read_text())
+    result.setdefault("output_layout", diff.output_layout())  # older saved runs predate this field
     result["saved_run"] = {"id": run_id, "saved_at": datetime.fromtimestamp(path.stat().st_mtime).strftime("%Y-%m-%d %H:%M")}
     job_id = uuid.uuid4().hex[:12]
     JOBS[job_id] = {"id": job_id, "state": "done", "events": result.get("events", []), "result": result, "pipeline": None}

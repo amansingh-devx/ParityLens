@@ -2,16 +2,26 @@ import React, { useEffect, useRef, useState } from 'react'
 
 const inRanges = (n, ranges) => ranges.some(([a, b]) => n >= a && n <= b)
 
-export function CodePane({ title, code, highlight, onLineClick }) {
+// Scroll the pane so the first highlighted line is visible, unless part of the highlight already is.
+function scrollToHighlight(pre, highlight) {
+  if (!pre || !highlight.length) return
+  const top = pre.scrollTop, bottom = top + pre.clientHeight
+  const visible = highlight.some(([a, b]) => {
+    const first = pre.querySelector(`[data-line="${a}"]`), last = pre.querySelector(`[data-line="${b}"]`)
+    return first && last && first.offsetTop < bottom && last.offsetTop + last.offsetHeight > top
+  })
+  if (visible) return
+  const el = pre.querySelector(`[data-line="${highlight[0][0]}"]`)
+  if (el) pre.scrollTop = el.offsetTop - 40
+}
+
+export function CodePane({ title, code, highlight, onLineClick, label }) {
   const ref = useRef(null)
-  useEffect(() => {
-    if (!highlight.length || !ref.current) return
-    const el = ref.current.querySelector(`[data-line="${highlight[0][0]}"]`)
-    if (el) ref.current.scrollTop = el.offsetTop - 40
-  }, [highlight])
+  useEffect(() => scrollToHighlight(ref.current, highlight), [highlight])
   return (
     <div className="card code">
       <h3>{title}</h3>
+      <div className={`rangelabel ${label ? '' : 'muted'}`}>{label || 'Nothing selected'}</div>
       <pre ref={ref}>
         {(code || '').split('\n').map((ln, i) => (
           <div key={i} data-line={i + 1} className={`ln ${inRanges(i + 1, highlight) ? 'hl' : ''} ${onLineClick ? 'click' : ''}`}
@@ -72,28 +82,6 @@ export function Evidence({ fn, code, decision, onDecide, jobId, api, accessCode 
           {verify?.total != null && <p>Re-check on the same inputs: <b>{verify.identical}/{verify.total} ({verify.parity_pct}%)</b>{verify.stderr && <pre className="small">{verify.stderr}</pre>}</p>}
         </div>
       )}
-    </div>
-  )
-}
-
-export function Records({ attempt }) {
-  const rows = Object.entries(attempt.reports).flatMap(([file, rep]) => rep.differing.map(r => ({ ...r, file })))
-  const implicatedBy = {}
-  Object.entries(attempt.implicated || {}).forEach(([name, idx]) => idx.forEach(i => (implicatedBy[i] = [...(implicatedBy[i] || []), name])))
-  return (
-    <div>
-      <p>{Object.entries(attempt.reports).map(([f, r]) => `${f}: ${r.identical}/${r.total}`).join(' · ')}</p>
-      {rows.length === 0 ? <p className="ok">All compared records are identical for the tested inputs.</p> : (
-        <table>
-          <thead><tr><th>file</th><th>#</th><th>fields</th><th>COBOL</th><th>Python</th><th>implicated functions</th></tr></thead>
-          <tbody>{rows.map((r, i) => (
-            <tr key={i}><td>{r.file}</td><td>{r.index}</td><td>{r.fields.join(', ')}</td>
-              <td><code>{r.cobol ?? '∅ missing'}</code></td><td><code>{r.python ?? '∅ missing'}</code></td>
-              <td className="muted">{(implicatedBy[`${r.file}#${r.index}`] || []).join(', ')}</td></tr>
-          ))}</tbody>
-        </table>
-      )}
-      {attempt.stderr && <><h4>Python stderr</h4><pre className="small">{attempt.stderr}</pre></>}
     </div>
   )
 }

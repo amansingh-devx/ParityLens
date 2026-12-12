@@ -77,3 +77,15 @@ def implicate(report: dict, functions: list[dict]) -> dict:
         if not claimed:
             hits.setdefault("<unmapped>", []).append(rec["index"])
     return hits
+
+
+def output_layout() -> dict:
+    """The field layout used by `differing_fields`, exposed so a UI can align and label fields.
+
+    Detail columns are 0-based, end-exclusive slices of the output line. Trailer fields have no
+    fixed columns: they are found with `pattern` (group 1 = key, group 2 = value).
+    """
+    return {
+        "detail": [{"name": n, "start": a, "end": b} for n, (a, b) in DETAIL_FIELDS.items()],
+        "trailer": {"prefix": "TRAILER", "pattern": TRAILER_RE.pattern, "names": dict(TRAILER_NAMES)},
+    }

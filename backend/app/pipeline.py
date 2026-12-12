@@ -205,7 +205,8 @@ class Pipeline:
             result["error"] = {"stage": "runner", "kind": "runner", "message": str(exc)}
             self._event("runner", f"FAILED: {exc}")
         result.update(usage=self.usage.as_dict(), gemini_log=self.usage.log, events=self.events,
-                      warnings=self.warnings, wall_time_s=round(time.perf_counter() - self.t0, 2))
+                      warnings=self.warnings, wall_time_s=round(time.perf_counter() - self.t0, 2),
+                      output_layout=diff.output_layout())
         return result
 
     def _run(self, result: dict):

@@ -1,12 +1,36 @@
 import React, { useEffect, useMemo, useState } from 'react'
-import { CodePane, Evidence, Records, Attempts, Rules, EdgeCases, ExportBar } from './components.jsx'
+import { CodePane, Evidence, Attempts, Rules, EdgeCases, ExportBar } from './components.jsx'
+import { Records } from './Records.jsx'
+import { api, checkCobolFile, checkInputFile, COBOL_EXTENSIONS, MAX_COBOL_BYTES, MAX_INPUT_BYTES } from './api.js'
 
-async function api(path, opts) {
-  const r = await fetch(path, opts)
-  const isJson = (r.headers.get('content-type') || '').includes('json')
-  const body = isJson ? await r.json() : await r.text()
-  if (!r.ok) throw new Error((isJson && body.detail) || body || `HTTP ${r.status}`)
-  return body
+const MAX_POLL_FAILURES = 3 // consecutive failed polls tolerated (with backoff) before reporting lost contact
+
+const fmtRanges = rs => rs.map(([a, b]) => (a === b ? `${a}` : `${a}–${b}`)).join(', ')
+
+// The narrowest [start, end] range among functions whose `key` ranges contain `line`.
+function narrowestFunction(functions, key, line) {
+  let best = null
+  for (const f of functions || []) {
+    const ranges = key === 'python_lines' ? (f.python_lines ? [f.python_lines] : []) : f[key] || []
+    for (const [a, b] of ranges) {
+      if (line >= a && line <= b && (!best || b - a < best.width)) best = { name: f.name, width: b - a }
+    }
+  }
+  return best?.name || null
+}
+
+// Gemini retries / model fallbacks, from the real call log (only available once the run is done).
+function geminiIssues(result) {
+  const log = result?.gemini_log || []
+  const failed = log.filter(e => e.status !== 200)
+  const fallbacks = []
+  log.forEach((e, i) => {
+    if (e.status !== 200 || !e.model) return
+    const prevFail = log.slice(0, i).reverse().find(p => p.stage === e.stage && p.status !== 200 && p.model && p.model !== e.model)
+    const prevOk = log.slice(0, i).some(p => p.stage === e.stage && p.status === 200)
+    if (prevFail && !prevOk) fallbacks.push({ stage: e.stage, from: prevFail.model, status: prevFail.status, to: e.model })
+  })
+  return { failed, fallbacks, retries: result?.usage?.retries || 0, nFallbacks: result?.usage?.fallbacks || 0 }
 }
 
 export default function App() {
@@ -26,6 +50,11 @@ export default function App() {
   const [savedRuns, setSavedRuns] = useState([])
   const [savedPick, setSavedPick] = useState('')
   const [accessCode, setAccessCode] = useState('')
+  const [cobolError, setCobolError] = useState('')
+  const [inputError, setInputError] = useState('')
+  const [poll, setPoll] = useState({ state: 'idle', failures: 0, error: '' }) // idle | ok | reconnecting | lost
+  const [pollNonce, setPollNonce] = useState(0)
+  const [linkNote, setLinkNote] = useState('')
 
   useEffect(() => {
     api('/api/health').then(setHealth).catch(e => setFormError('Backend unreachable: ' + e.message))
@@ -35,21 +64,50 @@ export default function App() {
 
   useEffect(() => {
     if (!jobId) return
-    let stop = false
+    let stop = false, timer = null, failures = 0
     const tick = async () => {
       try {
         const j = await api(`/api/jobs/${jobId}`)
         if (stop) return
+        failures = 0
+        setPoll({ state: 'ok', failures: 0, error: '' })
         setJob(j)
-        if (j.state !== 'done') setTimeout(tick, 1000)
-      } catch (e) { if (!stop) setFormError('Lost contact with the job: ' + e.message) }
+        if (j.state !== 'done') timer = setTimeout(tick, 1000)
+      } catch (e) {
+        if (stop) return
+        failures += 1
+        if (failures > MAX_POLL_FAILURES) { setPoll({ state: 'lost', failures, error: e.message }); return }
+        setPoll({ state: 'reconnecting', failures, error: e.message })
+        timer = setTimeout(tick, 1000 * 2 ** (failures - 1)) // 1s, 2s, 4s
+      }
     }
     tick()
-    return () => { stop = true }
-  }, [jobId])
+    return () => { stop = true; clearTimeout(timer) }
+  }, [jobId, pollNonce])
+
+  const resetRun = () => {
+    setFormError(''); setJob(null); setSelected(null); setDecisions({}); setLinkNote('')
+    setPoll({ state: 'idle', failures: 0, error: '' })
+  }
+
+  const onCobolFile = e => {
+    const f = e.target.files[0] || null
+    const err = f ? checkCobolFile(f) : ''
+    setCobolError(err)
+    if (err) e.target.value = ''
+    setCobolFile(err ? null : f)
+  }
+
+  const onInputFiles = e => {
+    const files = [...e.target.files]
+    const err = files.map(checkInputFile).filter(Boolean).join(' ')
+    setInputError(err)
+    if (err) e.target.value = ''
+    setInputFiles(err ? [] : files)
+  }
 
   const start = async () => {
-    setFormError(''); setJob(null); setSelected(null); setDecisions({})
+    resetRun()
     const fd = new FormData()
     if (cobolFile) fd.append('cobol_file', cobolFile)
     else fd.append('cobol_sample', cobolSample)
@@ -63,10 +121,11 @@ export default function App() {
     } catch (e) { setFormError(e.message); setJobId(null) }
   }
 
-  const openSaved = async () => {
-    setFormError(''); setJob(null); setSelected(null); setDecisions({})
+  const openSaved = async (id = savedPick) => {
+    resetRun()
+    setSavedPick(id)
     try {
-      const { job_id } = await api(`/api/runs/${savedPick}/open`, { method: 'POST' })
+      const { job_id } = await api(`/api/runs/${id}/open`, { method: 'POST' })
       setJobId(job_id)
     } catch (e) { setFormError(e.message) }
   }
@@ -81,10 +140,45 @@ export default function App() {
   const cobolHighlight = useMemo(() => fn?.cobol_lines || [], [fn])
   const pyHighlight = useMemo(() => (fn?.python_lines ? [fn.python_lines] : []), [fn])
 
-  const pickPythonLine = (line) => {
-    const hit = result?.functions?.find(f => f.python_lines && line >= f.python_lines[0] && line <= f.python_lines[1])
-    if (hit) setSelected(hit.name)
+  const pickLine = (key, label) => line => {
+    const name = narrowestFunction(result?.functions, key, line)
+    if (name) { setSelected(name); setLinkNote('') }
+    else setLinkNote(`No function is mapped to ${label} line ${line}.`)
   }
+  const pickPythonLine = pickLine('python_lines', 'Python')
+  const pickCobolLine = pickLine('cobol_lines', 'COBOL')
+  const selectFn = name => { setSelected(name); setLinkNote('') }
+
+  const cobolLabel = fn && (fn.cobol_lines.length ? `${fn.name}: COBOL lines ${fmtRanges(fn.cobol_lines)}` : `${fn.name}: no COBOL lines mapped`)
+  const pyLabel = fn && (fn.python_lines ? `${fn.name}: Python lines ${fmtRanges([fn.python_lines])}` : `${fn.name}: not found in the Python code`)
+
+  const gem = geminiIssues(result)
+  const failEvents = (job?.events || []).filter(e => /^(FAILED|skipped):/.test(e.message))
+  const lastEvent = job?.events?.[job.events.length - 1]
+  const waitingOnGemini = running && lastEvent && /^Gemini:/.test(lastEvent.message)
+  const liveNeedsCode = !!health?.access_code_required
+
+  const savedCard = savedRuns.length > 0 && (
+    <section className="card">
+      <h3>Saved runs</h3>
+      {liveNeedsCode && <p className="intro">Live runs need an access code. Saved runs below are real results and open for everyone.</p>}
+      <p className="muted">Real results from earlier runs, shown without calling Gemini again.</p>
+      <div className="runcards">
+        {savedRuns.map(r => (
+          <div key={r.id} className={`runcard ${savedPick === r.id && result?.saved_run?.id === r.id ? 'sel' : ''}`}>
+            <div className="runcard-head"><b>{r.source}</b><span className="muted">{r.saved_at}</span></div>
+            <dl>
+              <dt>model</dt><dd>{r.model || '–'}</dd>
+              <dt>status</dt><dd className={r.status === 'parity' ? 'ok' : 'bad'}>{r.status || '–'}</dd>
+              <dt>parity</dt><dd>{r.parity} identical</dd>
+              <dt>attempts</dt><dd>{r.attempts}</dd>
+            </dl>
+            <button onClick={() => openSaved(r.id)} disabled={running} aria-label={`Open saved run ${r.source} from ${r.saved_at}`}>Open saved run</button>
+          </div>
+        ))}
+      </div>
+    </section>
+  )
 
   return (
     <div className="app">
@@ -99,6 +193,8 @@ export default function App() {
 
       <div className="banner">Generated code is a proposal. Parity holds only for tested inputs.</div>
 
+      {liveNeedsCode && savedCard}
+
       <section className="card setup">
         <div>
           <label>COBOL module</label>
@@ -106,7 +202,9 @@ export default function App() {
             {samples.cobol.map(s => <option key={s}>{s}</option>)}
           </select>
           <span className="muted"> or upload </span>
-          <input type="file" accept=".cbl,.cob,.cpy,.txt" onChange={e => setCobolFile(e.target.files[0] || null)} />
+          <input type="file" accept={COBOL_EXTENSIONS.join(',')} onChange={onCobolFile} aria-label="Upload a COBOL module" />
+          <span className="muted small"> {COBOL_EXTENSIONS.join(' ')}, max {MAX_COBOL_BYTES.toLocaleString('en-US')} bytes</span>
+          {cobolError && <div className="error inline" role="alert">{cobolError}</div>}
         </div>
         <div>
           <label>Input files</label>
@@ -117,7 +215,9 @@ export default function App() {
             </label>
           ))}
           <span className="muted"> and/or upload </span>
-          <input type="file" multiple onChange={e => setInputFiles([...e.target.files])} />
+          <input type="file" multiple onChange={onInputFiles} aria-label="Upload input files" />
+          <span className="muted small"> text, max {MAX_INPUT_BYTES.toLocaleString('en-US')} bytes each</span>
+          {inputError && <div className="error inline" role="alert">{inputError}</div>}
         </div>
         <div>
           <label className="check">
@@ -128,21 +228,39 @@ export default function App() {
             <input type="password" placeholder="access code for live runs" value={accessCode}
               onChange={e => setAccessCode(e.target.value)} style={{ marginRight: 8 }} />
           )}
-          <button className="primary" onClick={start} disabled={running}>{running ? 'Running…' : 'Translate & verify'}</button>
+          <button className="primary" onClick={start} disabled={running || !!cobolError || !!inputError}>{running ? 'Running…' : 'Translate & verify'}</button>
         </div>
-        {savedRuns.length > 0 && (
-          <div>
-            <label>Saved run</label>
-            <select value={savedPick} onChange={e => setSavedPick(e.target.value)}>
-              {savedRuns.map(r => <option key={r.id} value={r.id}>
-                {r.saved_at} · {r.source} · {r.model} · {r.parity} identical · {r.attempts} attempt(s)</option>)}
-            </select>{' '}
-            <button onClick={openSaved} disabled={running}>Open saved run</button>
-            <span className="muted"> real results from an earlier run, shown without calling Gemini again</span>
-          </div>
-        )}
-        {formError && <div className="error">{formError}</div>}
+        {formError && <div className="error" role="alert">{formError}</div>}
       </section>
+
+      {!liveNeedsCode && savedCard}
+
+      {poll.state === 'reconnecting' && (
+        <div className="card warn" role="status">Reconnecting… (attempt {poll.failures} of {MAX_POLL_FAILURES}: {poll.error})</div>
+      )}
+      {poll.state === 'lost' && (
+        <div className="card error" role="alert">
+          Lost contact with the job after {MAX_POLL_FAILURES + 1} failed requests: {poll.error}{' '}
+          <button onClick={() => { setPoll({ state: 'reconnecting', failures: 0, error: '' }); setPollNonce(n => n + 1) }}>Retry</button>
+        </div>
+      )}
+
+      {(waitingOnGemini || failEvents.length > 0 || gem.failed.length > 0 || gem.nFallbacks > 0 || gem.retries > 0) && (
+        <section className={`card gemstate ${failEvents.length || gem.fallbacks.length || gem.nFallbacks ? 'warn' : ''}`} role="status">
+          {waitingOnGemini && <div><span className="spinner" /> Waiting on Gemini ({lastEvent.stage}). Retries and model fallbacks are listed here when the run finishes.</div>}
+          {gem.fallbacks.map((f, i) => (
+            <div key={i}><b>Gemini fell back</b> during {f.stage}: {f.from} failed{f.status ? ` (HTTP ${f.status})` : ''}, continued on <b>{f.to}</b>.</div>
+          ))}
+          {gem.nFallbacks > 0 && gem.fallbacks.length === 0 && <div><b>Gemini fell back</b> to another model {gem.nFallbacks} time(s).</div>}
+          {gem.retries > 0 && <div><b>Gemini retried</b> {gem.retries} transient error(s) before succeeding or falling back.</div>}
+          {gem.failed.length > 0 && (
+            <details><summary>{gem.failed.length} failed Gemini call(s)</summary>
+              <ul>{gem.failed.map((e, i) => <li key={i}>{e.stage} · {e.model || 'model not recorded'} · try {e.attempt} · {e.status ? `HTTP ${e.status}` : 'no status'}{e.error ? ` · ${e.error}` : ''}</li>)}</ul>
+            </details>
+          )}
+          {failEvents.map((e, i) => <div key={i}><b>{e.stage}</b>: {e.message}</div>)}
+        </section>
+      )}
 
       {job && (
         <section className="card">
@@ -179,16 +297,18 @@ export default function App() {
           </section>
 
           <section className="sidebyside">
-            <CodePane title="COBOL (original)" code={result.cobol_source} highlight={cobolHighlight} />
-            <CodePane title={`Python (attempt #${attempt.n}) — click a function`} code={result.code}
-              highlight={pyHighlight} onLineClick={pickPythonLine} />
+            <CodePane title="COBOL (original) — click a line" code={result.cobol_source} highlight={cobolHighlight}
+              onLineClick={pickCobolLine} label={cobolLabel} />
+            <CodePane title={`Python (attempt #${attempt.n}) — click a line`} code={result.code}
+              highlight={pyHighlight} onLineClick={pickPythonLine} label={pyLabel} />
           </section>
+          {linkNote && <p className="muted linknote" role="status">{linkNote}</p>}
 
           <section className="card">
             <h3>Functions</h3>
             <div className="fnlist">
               {result.functions.map(f => (
-                <button key={f.name} className={`fn ${f.status} ${selected === f.name ? 'sel' : ''}`} onClick={() => setSelected(f.name)}>
+                <button key={f.name} className={`fn ${f.status} ${selected === f.name ? 'sel' : ''}`} onClick={() => selectFn(f.name)}>
                   {f.name} <span className="tag">{f.status}</span>
                   {f.needs_review && <span className="tag bad">review</span>}
                   {decisions[f.name] && <span className="tag">{decisions[f.name].decision}</span>}
@@ -207,7 +327,7 @@ export default function App() {
                 <button key={t} className={tab === t ? 'sel' : ''} onClick={() => setTab(t)}>{t}</button>
               ))}
             </div>
-            {tab === 'records' && <Records attempt={attempt} />}
+            {tab === 'records' && <Records attempts={result.attempts} selected={result.selected_attempt} layout={result.output_layout} />}
             {tab === 'attempts' && <Attempts attempts={result.attempts} selected={result.selected_attempt} />}
             {tab === 'rules' && <Rules rules={result.rules} />}
             {tab === 'edge cases' && <EdgeCases cases={result.edge_cases} />}

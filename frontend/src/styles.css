@@ -62,3 +62,52 @@ pre.diff { font:11px/1.45 ui-monospace, Menlo, monospace; max-height:360px; over
 .attempt { border-bottom:1px solid var(--line); padding:6px 0; }
 @media (max-width: 900px) { .sidebyside, .grid2 { grid-template-columns:1fr; } }
 .pill.saved { background:#eef3ff; color:var(--accent); border-color:#c8d6fb; margin-left:8px; font-weight:normal; }
+
+/* --- linked code panes --- */
+.rangelabel { font:12px ui-monospace, Menlo, monospace; margin:-4px 0 6px; padding:2px 6px; border-radius:4px; background:var(--hl); display:inline-block; }
+.rangelabel.muted { background:transparent; padding-left:0; }
+.linknote { margin:-4px 0 12px; }
+
+/* --- inline form errors --- */
+.error.inline { margin-top:6px; padding:6px 10px; }
+.small { font-size:12px; }
+
+/* --- saved runs --- */
+.intro { font-weight:600; margin:0 0 4px; }
+.runcards { display:grid; grid-template-columns:repeat(auto-fill, minmax(240px, 1fr)); gap:10px; margin-top:8px; }
+.runcard { border:1px solid var(--line); border-radius:8px; padding:10px 12px; display:flex; flex-direction:column; gap:6px; }
+.runcard.sel { outline:2px solid var(--accent); }
+.runcard-head { display:flex; justify-content:space-between; gap:8px; flex-wrap:wrap; }
+.runcard dl { display:grid; grid-template-columns:auto 1fr; gap:2px 10px; margin:0; font-size:13px; }
+.runcard dt { color:var(--muted); }
+.runcard dd { margin:0; }
+.runcard button { align-self:flex-start; }
+dd.bad, td.bad { color:var(--bad); }
+
+/* --- Gemini retry / fallback state --- */
+.gemstate { display:grid; gap:4px; font-weight:normal; }
+.gemstate details { font-size:12px; }
+
+/* --- field-aligned record diff --- */
+.counts { width:auto; margin:6px 0 12px; }
+.counts td, .counts th { padding:3px 14px 3px 6px; }
+.clickrow { cursor:pointer; }
+.clickrow:hover { background:#eef3ff; }
+.clickrow.sel { background:#eef3ff; font-weight:600; }
+button.linkish { border:none; background:none; padding:0; font:inherit; font-weight:600; color:inherit; }
+.rdiff { display:grid; gap:4px; }
+.rgrid { display:grid; grid-template-columns:auto minmax(0, 1fr); gap:1px 8px; align-items:center; overflow-x:auto; }
+.rlab { font-size:11px; text-align:right; }
+.rline { font:12px/1.5 ui-monospace, Menlo, monospace; white-space:pre; word-break:normal !important; }
+.ruler { color:var(--muted); font-size:10px; }
+.rf { display:inline-block; border-left:1px solid var(--line); overflow:hidden; vertical-align:bottom; white-space:pre; }
+.rf.hit { color:var(--ink); font-weight:700; background:var(--hl); }
+.rline mark { border-radius:2px; color:inherit; }
+mark.del, code.del { background:var(--badbg); }
+mark.add, code.add { background:var(--okbg); }
+.rline mark.del { outline:1px solid var(--bad); }
+.rline mark.add { outline:1px solid var(--ok); }
+.rchanges { margin:2px 0 0; padding-left:18px; font-size:12px; }
+.rchanges code { font-size:12px; padding:0 3px; border-radius:3px; white-space:pre; }
+.rnote { font-size:12px; }
+.rnote.bad { color:var(--bad); font-weight:600; }
