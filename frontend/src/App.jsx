@@ -158,91 +158,144 @@ export default function App() {
   const waitingOnGemini = running && lastEvent && /^Gemini:/.test(lastEvent.message)
   const liveNeedsCode = !!health?.access_code_required
 
+  const loading = !!jobId && !job && poll.state !== 'lost' && !formError
+  const fmtNum = n => (n ?? 0).toLocaleString('en-US')
+
   const savedCard = savedRuns.length > 0 && (
     <section className="card">
-      <h3>Saved runs</h3>
+      <div className="card-head">
+        <h2>Saved runs</h2>
+        <span className="muted">Real results from earlier runs, shown without calling Gemini again.</span>
+      </div>
       {liveNeedsCode && <p className="intro">Live runs need an access code. Saved runs below are real results and open for everyone.</p>}
-      <p className="muted">Real results from earlier runs, shown without calling Gemini again.</p>
       <div className="runcards">
-        {savedRuns.map(r => (
-          <div key={r.id} className={`runcard ${savedPick === r.id && result?.saved_run?.id === r.id ? 'sel' : ''}`}>
-            <div className="runcard-head"><b>{r.source}</b><span className="muted">{r.saved_at}</span></div>
-            <dl>
-              <dt>model</dt><dd>{r.model || '–'}</dd>
-              <dt>status</dt><dd className={r.status === 'parity' ? 'ok' : 'bad'}>{r.status || '–'}</dd>
-              <dt>parity</dt><dd>{r.parity} identical</dd>
-              <dt>attempts</dt><dd>{r.attempts}</dd>
-            </dl>
-            <button onClick={() => openSaved(r.id)} disabled={running} aria-label={`Open saved run ${r.source} from ${r.saved_at}`}>Open saved run</button>
-          </div>
-        ))}
+        {savedRuns.map(r => {
+          const [ok, total] = String(r.parity).split('/').map(Number)
+          const pct = total > 0 ? (100 * ok) / total : null
+          return (
+            <div key={r.id} className={`runcard ${savedPick === r.id && result?.saved_run?.id === r.id ? 'sel' : ''}`}>
+              <div className="runcard-head">
+                <span className="runcard-source">{r.source}</span>
+                <span className={`badge ${r.status === 'parity' ? 'pass' : 'fail'}`}>{r.status || 'unknown'}</span>
+              </div>
+              <div className="runcard-parity">
+                <span className="big-num">{r.parity}</span><span className="muted"> identical records</span>
+              </div>
+              {pct != null && <div className="bar" role="img" aria-label={`${r.parity} records identical`}><span style={{ width: `${pct}%` }} className={pct === 100 ? 'full' : ''} /></div>}
+              <div className="runcard-meta">
+                <span>{r.model || 'model not recorded'}</span><span>·</span><span>{r.attempts} attempt{r.attempts === 1 ? '' : 's'}</span>
+              </div>
+              <div className="runcard-foot">
+                <span className="muted small">{r.saved_at}</span>
+                <button className="primary" onClick={() => openSaved(r.id)} disabled={running} aria-label={`Open saved run ${r.source} from ${r.saved_at}`}>Open saved run</button>
+              </div>
+            </div>
+          )
+        })}
       </div>
     </section>
   )
 
   return (
     <div className="app">
-      <header>
-        <h1>ParityLens</h1>
-        <span className="muted">COBOL → Python with executable parity checks</span>
-        <span className="spacer" />
-        {health && <span className="pill" title={`fallbacks: ${(health.fallback_models || []).join(', ')}`}>model: {health.model} (+{(health.fallback_models || []).length} fallbacks)</span>}
-        {health && !health.gemini_key_configured && <span className="pill bad">GEMINI_API_KEY not set</span>}
-        {health && !health.cobc && <span className="pill bad">cobc missing</span>}
+      <header className="appheader">
+        <div className="brand">
+          <span className="logo" aria-hidden="true">PL</span>
+          <div>
+            <h1>ParityLens</h1>
+            <p className="tagline">COBOL → Python with executable parity checks</p>
+          </div>
+        </div>
+        <div className="pills">
+          {health && <span className="pill" title={`fallbacks: ${(health.fallback_models || []).join(', ')}`}>model: <b>{health.model}</b> (+{(health.fallback_models || []).length} fallbacks)</span>}
+          {health && !health.gemini_key_configured && <span className="pill bad">GEMINI_API_KEY not set</span>}
+          {health && !health.cobc && <span className="pill bad">cobc missing</span>}
+        </div>
       </header>
 
-      <div className="banner">Generated code is a proposal. Parity holds only for tested inputs.</div>
+      <div className="banner" role="note"><span className="banner-icon" aria-hidden="true">!</span>Generated code is a proposal. Parity holds only for tested inputs.</div>
 
       {liveNeedsCode && savedCard}
 
       <section className="card setup">
-        <div>
-          <label>COBOL module</label>
-          <select value={cobolSample} disabled={!!cobolFile} onChange={e => setCobolSample(e.target.value)}>
-            {samples.cobol.map(s => <option key={s}>{s}</option>)}
-          </select>
-          <span className="muted"> or upload </span>
-          <input type="file" accept={COBOL_EXTENSIONS.join(',')} onChange={onCobolFile} aria-label="Upload a COBOL module" />
-          <span className="muted small"> {COBOL_EXTENSIONS.join(' ')}, max {MAX_COBOL_BYTES.toLocaleString('en-US')} bytes</span>
-          {cobolError && <div className="error inline" role="alert">{cobolError}</div>}
-        </div>
-        <div>
-          <label>Input files</label>
-          {samples.inputs.map(s => (
-            <label key={s} className="check">
-              <input type="checkbox" checked={inputSamples.includes(s)}
-                onChange={e => setInputSamples(v => e.target.checked ? [...v, s] : v.filter(x => x !== s))} /> {s}
+        <div className="card-head"><h2>New live run</h2></div>
+        <ol className="steps">
+          <li className="step">
+            <div className="step-head"><span className="step-num" aria-hidden="true">1</span><h3>COBOL module</h3></div>
+            <label className="field-label" htmlFor="cobol-sample">Sample</label>
+            <select id="cobol-sample" value={cobolSample} disabled={!!cobolFile} onChange={e => setCobolSample(e.target.value)}>
+              {samples.cobol.map(s => <option key={s}>{s}</option>)}
+            </select>
+            {cobolFile && <span className="muted small">Sample not used: an uploaded file is selected.</span>}
+            <div className="or">or upload</div>
+            <label className="filepick">
+              <input type="file" className="visually-hidden" accept={COBOL_EXTENSIONS.join(',')} onChange={onCobolFile} aria-label="Upload a COBOL module" />
+              <span className="filepick-btn">Choose file…</span>
+              <span className={`filepick-name ${cobolFile ? '' : 'muted'}`}>{cobolFile ? cobolFile.name : 'No file chosen'}</span>
             </label>
-          ))}
-          <span className="muted"> and/or upload </span>
-          <input type="file" multiple onChange={onInputFiles} aria-label="Upload input files" />
-          <span className="muted small"> text, max {MAX_INPUT_BYTES.toLocaleString('en-US')} bytes each</span>
-          {inputError && <div className="error inline" role="alert">{inputError}</div>}
-        </div>
-        <div>
-          <label className="check">
-            <input type="checkbox" checked={useEdge} onChange={e => setUseEdge(e.target.checked)} />
-            add Gemini-generated edge-case records
-          </label>
-          {health?.access_code_required && (
-            <input type="password" placeholder="access code for live runs" value={accessCode}
-              onChange={e => setAccessCode(e.target.value)} style={{ marginRight: 8 }} />
-          )}
-          <button className="primary" onClick={start} disabled={running || !!cobolError || !!inputError}>{running ? 'Running…' : 'Translate & verify'}</button>
-        </div>
+            <span className="muted small">{COBOL_EXTENSIONS.join(' ')} · max {MAX_COBOL_BYTES.toLocaleString('en-US')} bytes</span>
+            {cobolError && <div className="error inline" role="alert">{cobolError}</div>}
+          </li>
+          <li className="step">
+            <div className="step-head"><span className="step-num" aria-hidden="true">2</span><h3>Input files</h3></div>
+            <div className="checks">
+              {samples.inputs.map(s => (
+                <label key={s} className="check">
+                  <input type="checkbox" checked={inputSamples.includes(s)}
+                    onChange={e => setInputSamples(v => e.target.checked ? [...v, s] : v.filter(x => x !== s))} /> {s}
+                </label>
+              ))}
+            </div>
+            <div className="or">and/or upload</div>
+            <label className="filepick">
+              <input type="file" className="visually-hidden" multiple onChange={onInputFiles} aria-label="Upload input files" />
+              <span className="filepick-btn">Choose files…</span>
+              <span className={`filepick-name ${inputFiles.length ? '' : 'muted'}`}>{inputFiles.length ? inputFiles.map(f => f.name).join(', ') : 'No files chosen'}</span>
+            </label>
+            <span className="muted small">text · max {MAX_INPUT_BYTES.toLocaleString('en-US')} bytes each</span>
+            {inputError && <div className="error inline" role="alert">{inputError}</div>}
+          </li>
+          <li className="step">
+            <div className="step-head"><span className="step-num" aria-hidden="true">3</span><h3>Run</h3></div>
+            <label className="check">
+              <input type="checkbox" checked={useEdge} onChange={e => setUseEdge(e.target.checked)} />
+              add Gemini-generated edge-case records
+            </label>
+            {health?.access_code_required && (
+              <input type="password" placeholder="access code for live runs" value={accessCode} aria-label="Access code for live runs"
+                onChange={e => setAccessCode(e.target.value)} />
+            )}
+            <button className="primary big" onClick={start} disabled={running || !!cobolError || !!inputError}>
+              {running ? <><span className="spinner light" /> Running…</> : 'Translate & verify'}</button>
+          </li>
+        </ol>
         {formError && <div className="error" role="alert">{formError}</div>}
       </section>
 
       {!liveNeedsCode && savedCard}
 
       {poll.state === 'reconnecting' && (
-        <div className="card warn" role="status">Reconnecting… (attempt {poll.failures} of {MAX_POLL_FAILURES}: {poll.error})</div>
+        <div className="card warn" role="status"><span className="spinner" /> Reconnecting… (attempt {poll.failures} of {MAX_POLL_FAILURES}: {poll.error})</div>
       )}
       {poll.state === 'lost' && (
-        <div className="card error" role="alert">
-          Lost contact with the job after {MAX_POLL_FAILURES + 1} failed requests: {poll.error}{' '}
+        <div className="card error row" role="alert">
+          <span>Lost contact with the job after {MAX_POLL_FAILURES + 1} failed requests: {poll.error}</span>
           <button onClick={() => { setPoll({ state: 'reconnecting', failures: 0, error: '' }); setPollNonce(n => n + 1) }}>Retry</button>
         </div>
+      )}
+
+      {!job && !loading && poll.state !== 'lost' && (
+        <section className="card empty">
+          <div className="empty-icon" aria-hidden="true">⇄</div>
+          <h2>Nothing open yet</h2>
+          <p className="muted">Pick a module and run it, or open a saved run{savedRuns.length ? (liveNeedsCode ? ' above' : ' below the run form') : ''}.</p>
+        </section>
+      )}
+      {loading && (
+        <section className="card skeleton" aria-busy="true" aria-label="Loading run">
+          <div className="sk sk-title" /><div className="sk-row"><div className="sk sk-kpi" /><div className="sk sk-kpi" /><div className="sk sk-kpi" /><div className="sk sk-kpi" /></div>
+          <div className="sk sk-block" />
+        </section>
       )}
 
       {(waitingOnGemini || failEvents.length > 0 || gem.failed.length > 0 || gem.nFallbacks > 0 || gem.retries > 0) && (
@@ -264,8 +317,10 @@ export default function App() {
 
       {job && (
         <section className="card">
-          <h3>Progress {running && <span className="spinner" />}
-            {result?.saved_run && <span className="pill saved">Saved run from {result.saved_run.saved_at} · timings are from that run</span>}</h3>
+          <div className="card-head">
+            <h2>Progress {running && <span className="spinner" />}</h2>
+            {result?.saved_run && <span className="pill saved">Saved run from {result.saved_run.saved_at} · timings are from that run</span>}
+          </div>
           <ol className="events">
             {job.events.map((e, i) => <li key={i}><code>{e.t}s</code> <b>{e.stage}</b> {e.message}</li>)}
           </ol>
@@ -274,7 +329,7 @@ export default function App() {
 
       {result?.error && (
         <section className="card error">
-          <h3>Run failed at stage “{result.error.stage}”</h3>
+          <h2>Run failed at stage “{result.error.stage}”</h2>
           <p>{result.error.message}</p>
           {result.error.kind === 'gemini' && <p className="muted">Gemini/API failure after bounded retries. No result was invented; any attempts below are what actually ran.</p>}
         </section>
@@ -285,38 +340,39 @@ export default function App() {
 
       {attempt && (
         <>
-          <section className="card summary">
-            <Stat label="status" value={result.status === 'parity' ? 'parity on tested inputs' : result.status} bad={result.status !== 'parity'} />
-            <Stat label="identical records" value={`${attempt.identical} / ${attempt.total}`} />
-            <Stat label="parity" value={`${attempt.parity_pct}%`} bad={attempt.parity_pct < 100} />
-            <Stat label="attempts" value={`${result.attempts.length} (showing #${attempt.n})`} />
-            <Stat label="time to parity" value={result.time_to_parity_s != null ? `${result.time_to_parity_s}s` : 'not reached'} bad={result.time_to_parity_s == null} />
-            <Stat label="tokens in/out" value={`${result.usage.input_tokens} / ${result.usage.output_tokens}`} />
+          <section className="kpis" aria-label="Run summary">
+            <Stat label="status" value={result.status === 'parity' ? 'parity on tested inputs' : result.status} tone={result.status === 'parity' ? 'good' : 'bad'} />
+            <Stat label="parity" value={`${attempt.parity_pct}%`} sub={`${attempt.identical} / ${attempt.total} identical records`} tone={attempt.parity_pct < 100 ? 'bad' : 'good'} />
+            <Stat label="attempts" value={result.attempts.length} sub={`showing #${attempt.n}`} />
+            <Stat label="time to parity" value={result.time_to_parity_s != null ? `${result.time_to_parity_s}s` : 'not reached'} tone={result.time_to_parity_s == null ? 'bad' : ''} />
+            <Stat label="tokens in / out" value={`${fmtNum(result.usage.input_tokens)} / ${fmtNum(result.usage.output_tokens)}`} />
             <Stat label="est. cost" value={`$${result.usage.est_cost_usd}`} />
-            <Stat label="models used" value={(result.usage.models_used || [result.model]).join(' + ')} bad={(result.usage.fallbacks || 0) > 0} />
+            <Stat label="models used" value={(result.usage.models_used || [result.model]).join(' + ')} tone={(result.usage.fallbacks || 0) > 0 ? 'bad' : ''}
+              sub={(result.usage.fallbacks || 0) > 0 ? `fallback used ${result.usage.fallbacks}×` : null} />
           </section>
 
           <section className="sidebyside">
-            <CodePane title="COBOL (original) — click a line" code={result.cobol_source} highlight={cobolHighlight}
+            <CodePane title="COBOL (original)" hint="click a line" code={result.cobol_source} highlight={cobolHighlight}
               onLineClick={pickCobolLine} label={cobolLabel} />
-            <CodePane title={`Python (attempt #${attempt.n}) — click a line`} code={result.code}
+            <CodePane title={`Python (attempt #${attempt.n})`} hint="click a line" code={result.code}
               highlight={pyHighlight} onLineClick={pickPythonLine} label={pyLabel} />
           </section>
           {linkNote && <p className="muted linknote" role="status">{linkNote}</p>}
 
           <section className="card">
-            <h3>Functions</h3>
+            <div className="card-head"><h2>Functions</h2><span className="muted">Select a function to review its evidence.</span></div>
             <div className="fnlist">
               {result.functions.map(f => (
-                <button key={f.name} className={`fn ${f.status} ${selected === f.name ? 'sel' : ''}`} onClick={() => selectFn(f.name)}>
-                  {f.name} <span className="tag">{f.status}</span>
-                  {f.needs_review && <span className="tag bad">review</span>}
-                  {decisions[f.name] && <span className="tag">{decisions[f.name].decision}</span>}
+                <button key={f.name} className={`fn ${f.status} ${selected === f.name ? 'sel' : ''}`} onClick={() => selectFn(f.name)}
+                  aria-pressed={selected === f.name}>
+                  <span className="dot" aria-hidden="true" />{f.name} <span className={`tag ${f.status}`}>{f.status}</span>
+                  {f.needs_review && <span className="tag review">needs review</span>}
+                  {decisions[f.name] && <span className={`tag decided ${decisions[f.name].decision}`}>{decisions[f.name].decision}</span>}
                 </button>
               ))}
             </div>
             {fn ? <Evidence fn={fn} code={result.code} decision={decisions[fn.name]} onDecide={decide} jobId={jobId} api={api} accessCode={accessCode} />
-              : <p className="muted">Select a function to see its evidence and COBOL lines.</p>}
+              : <p className="muted empty-inline">Select a function above, or click a line in either code pane, to see its evidence and linked lines.</p>}
           </section>
 
           <ExportBar result={result} decisions={decisions} api={api} />
@@ -338,6 +394,12 @@ export default function App() {
   )
 }
 
-function Stat({ label, value, bad }) {
-  return <div className={`stat ${bad ? 'bad' : ''}`}><div className="muted">{label}</div><div className="v">{value}</div></div>
+function Stat({ label, value, sub, tone }) {
+  return (
+    <div className={`stat ${tone || ''}`}>
+      <div className="stat-label">{label}</div>
+      <div className="v">{value}</div>
+      {sub && <div className="stat-sub">{sub}</div>}
+    </div>
+  )
 }

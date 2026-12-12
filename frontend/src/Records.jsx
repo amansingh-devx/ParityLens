@@ -118,7 +118,7 @@ export function Records({ attempts, selected, layout }) {
 
   return (
     <div>
-      <div className="row">
+      <div className="row filters">
         <label>Attempt{' '}
           <select value={attempt.n} onChange={e => setN(Number(e.target.value))}>
             {attempts.map(a => <option key={a.n} value={a.n}>
@@ -157,7 +157,7 @@ export function Records({ attempts, selected, layout }) {
         : rows.length === 0 ? <p className="muted">No differing records match these filters.</p>
         : !layout ? <RawTable rows={rows} implicatedBy={implicatedBy} />
         : (
-          <table className="records">
+          <div className="tablewrap"><table className="records">
             <thead><tr>
               <th>file</th>
               <th><button className="linkish" onClick={() => setSort(nextSort)} aria-label="Sort by record index">
@@ -171,7 +171,7 @@ export function Records({ attempts, selected, layout }) {
                 <td className="muted">{(implicatedBy[`${r.file}#${r.index}`] || []).join(', ')}</td>
               </tr>
             ))}</tbody>
-          </table>
+          </table></div>
         )}
       {allRows.length > 0 && <p className="muted small">Showing {rows.length} of {allRows.length} differing record(s).</p>}
       {attempt.stderr && <><h4>Python stderr</h4><pre className="small">{attempt.stderr}</pre></>}
@@ -184,14 +184,14 @@ function RawTable({ rows, implicatedBy }) {
   return (
     <>
       <p className="muted">This result has no output field layout, so records are shown as raw lines.</p>
-      <table>
+      <div className="tablewrap"><table>
         <thead><tr><th>file</th><th>#</th><th>fields</th><th>COBOL</th><th>Python</th><th>implicated functions</th></tr></thead>
         <tbody>{rows.map(r => (
           <tr key={`${r.file}#${r.index}`}><td>{r.file}</td><td>{r.index}</td><td>{r.fields.map(fieldLabel).join(', ')}</td>
             <td><code>{r.cobol ?? '∅ missing'}</code></td><td><code>{r.python ?? '∅ missing'}</code></td>
             <td className="muted">{(implicatedBy[`${r.file}#${r.index}`] || []).join(', ')}</td></tr>
         ))}</tbody>
-      </table>
+      </table></div>
     </>
   )
 }

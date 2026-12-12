@@ -15,13 +15,16 @@ function scrollToHighlight(pre, highlight) {
   if (el) pre.scrollTop = el.offsetTop - 40
 }
 
-export function CodePane({ title, code, highlight, onLineClick, label }) {
+export function CodePane({ title, hint, code, highlight, onLineClick, label }) {
   const ref = useRef(null)
   useEffect(() => scrollToHighlight(ref.current, highlight), [highlight])
   return (
     <div className="card code">
-      <h3>{title}</h3>
-      <div className={`rangelabel ${label ? '' : 'muted'}`}>{label || 'Nothing selected'}</div>
+      <div className="code-head">
+        <h2>{title}</h2>
+        {hint && <span className="muted small">{hint}</span>}
+      </div>
+      <div className={`rangelabel ${label ? '' : 'none'}`}>{label || 'Nothing selected'}</div>
       <pre ref={ref}>
         {(code || '').split('\n').map((ln, i) => (
           <div key={i} data-line={i + 1} className={`ln ${inRanges(i + 1, highlight) ? 'hl' : ''} ${onLineClick ? 'click' : ''}`}
@@ -51,23 +54,29 @@ export function Evidence({ fn, code, decision, onDecide, jobId, api, accessCode 
 
   return (
     <div className="evidence">
-      <div className="row">
-        <span className={`tag big ${fn.status}`}>{fn.status.toUpperCase()}</span>
-        <span>function parity (records not implicated): <b>{fn.parity_pct}%</b></span>
-        {fn.needs_review ? <span className="tag bad big">NEEDS HUMAN REVIEW</span> : <span className="tag">no risk flags</span>}
+      <div className="evidence-head">
+        <h3>{fn.name}</h3>
+        <span className={`badge big ${fn.status}`}>{fn.status.toUpperCase()}</span>
+        {fn.needs_review ? <span className="badge big review">NEEDS HUMAN REVIEW</span> : <span className="badge neutral">no risk flags</span>}
+        <span className="evidence-pct">function parity (records not implicated): <b>{fn.parity_pct}%</b></span>
       </div>
-      <p className="muted">{fn.summary}</p>
-      <p><b>COBOL lines:</b> {fn.cobol_lines.map(r => `${r[0]}–${r[1]}`).join(', ') || 'none mapped'} · <b>Python lines:</b> {fn.python_lines ? `${fn.python_lines[0]}–${fn.python_lines[1]}` : 'not found'} · <b>output fields:</b> {fn.output_fields.join(', ') || 'none'}</p>
+      {fn.summary && <p className="evidence-summary">{fn.summary}</p>}
+      <dl className="evidence-facts">
+        <div><dt>COBOL lines</dt><dd>{fn.cobol_lines.map(r => `${r[0]}–${r[1]}`).join(', ') || 'none mapped'}</dd></div>
+        <div><dt>Python lines</dt><dd>{fn.python_lines ? `${fn.python_lines[0]}–${fn.python_lines[1]}` : 'not found'}</dd></div>
+        <div><dt>Output fields</dt><dd>{fn.output_fields.join(', ') || 'none'}</dd></div>
+      </dl>
       <div className="grid2">
-        <div><h4>What the check proves</h4><p>{fn.proves}</p></div>
-        <div><h4>Where uncertainty remains</h4><ul>{fn.uncertainty.map((u, i) => <li key={i}>{u}</li>)}</ul></div>
+        <div className="panel proves"><h4>What the check proves</h4><p>{fn.proves}</p></div>
+        <div className="panel uncertain"><h4>Where uncertainty remains</h4><ul>{fn.uncertainty.map((u, i) => <li key={i}>{u}</li>)}</ul></div>
       </div>
-      {fn.reasons.length > 0 && <p><b>Flag reasons:</b> {fn.reasons.join('; ')}</p>}
-      <div className="row">
-        <button className={decision?.decision === 'accept' ? 'primary' : ''} onClick={() => onDecide(fn.name, 'accept')}>Accept</button>
-        <button className={decision?.decision === 'edit' ? 'primary' : ''} onClick={() => setEditing(true)} disabled={!fn.python_lines}>Edit</button>
-        <button className={decision?.decision === 'reject' ? 'danger' : ''} onClick={() => onDecide(fn.name, 'reject')}>Reject</button>
-        {decision && <span className="muted">decision: {decision.decision}</span>}
+      {fn.reasons.length > 0 && <div className="panel flags"><h4>Flag reasons</h4><ul>{fn.reasons.map((r, i) => <li key={i}>{r}</li>)}</ul></div>}
+      <div className="decide-row">
+        <span className="decide-label">Your decision</span>
+        <button className={`decide accept ${decision?.decision === 'accept' ? 'on' : ''}`} aria-pressed={decision?.decision === 'accept'} onClick={() => onDecide(fn.name, 'accept')}>✓ Accept</button>
+        <button className={`decide edit ${decision?.decision === 'edit' ? 'on' : ''}`} aria-pressed={decision?.decision === 'edit'} onClick={() => setEditing(true)} disabled={!fn.python_lines}>✎ Edit</button>
+        <button className={`decide reject ${decision?.decision === 'reject' ? 'on' : ''}`} aria-pressed={decision?.decision === 'reject'} onClick={() => onDecide(fn.name, 'reject')}>✕ Reject</button>
+        {decision && <span className="muted">decision: <b>{decision.decision}</b></span>}
       </div>
       {editing && (
         <div className="editor">
@@ -92,7 +101,7 @@ export function Attempts({ attempts, selected }) {
     <div>
       {attempts.map(a => (
         <div key={a.n} className="attempt">
-          <div className="row" onClick={() => setOpen(open === a.n ? null : a.n)} style={{ cursor: 'pointer' }}>
+          <div className="row attempt-row" onClick={() => setOpen(open === a.n ? null : a.n)}>
             <b>#{a.n}</b> <span className="tag">{a.kind}</span>
             <span>{a.identical}/{a.total} identical ({a.parity_pct}%)</span>
             <span className="muted">at {a.t}s</span>
@@ -113,15 +122,15 @@ export function Attempts({ attempts, selected }) {
 
 export function Rules({ rules }) {
   if (!rules?.length) return <p className="muted">No rules returned.</p>
-  return <table><thead><tr><th>id</th><th>category</th><th>rule</th><th>COBOL lines</th></tr></thead><tbody>
+  return <div className="tablewrap"><table><thead><tr><th>id</th><th>category</th><th>rule</th><th>COBOL lines</th></tr></thead><tbody>
     {rules.map((r, i) => <tr key={i}><td>{r.id}</td><td>{r.category}</td><td><b>{r.title}</b><br />{r.description}</td>
-      <td>{(r.cobol_lines || []).map(x => Array.isArray(x) ? x.join('–') : x).join(', ')}</td></tr>)}</tbody></table>
+      <td>{(r.cobol_lines || []).map(x => Array.isArray(x) ? x.join('–') : x).join(', ')}</td></tr>)}</tbody></table></div>
 }
 
 export function EdgeCases({ cases }) {
   if (!cases?.length) return <p className="muted">No Gemini edge cases in this run.</p>
-  return <table><thead><tr><th>record</th><th>targets</th><th>why</th></tr></thead><tbody>
-    {cases.map((c, i) => <tr key={i}><td><code>{c.record}</code></td><td>{c.targets}</td><td>{c.why}</td></tr>)}</tbody></table>
+  return <div className="tablewrap"><table><thead><tr><th>record</th><th>targets</th><th>why</th></tr></thead><tbody>
+    {cases.map((c, i) => <tr key={i}><td><code>{c.record}</code></td><td>{c.targets}</td><td>{c.why}</td></tr>)}</tbody></table></div>
 }
 
 export function ExportBar({ result, decisions, api }) {
@@ -152,7 +161,7 @@ export function ExportBar({ result, decisions, api }) {
 
   return (
     <section className="card exportbar">
-      <b>Export</b>
+      <h2>Export</h2>
       <span className="muted">{nAccepted} accepted/edited of {result.functions.length} functions; only those are exported.</span>
       {flagged.length > 0 && (
         <label className="check warnbox">
