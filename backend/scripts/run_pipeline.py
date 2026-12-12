@@ -5,6 +5,7 @@ Writes the full JSON result to .work/last_result.json.
 """
 import json
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -15,6 +16,7 @@ def main(cbl, *inputs):
     cobol = pipeline.validate_cobol(cbl, Path(cbl).read_bytes())
     ins = {Path(p).name: pipeline.validate_input(p, Path(p).read_bytes()) for p in inputs}
     res = pipeline.Pipeline(cobol, ins, on_event=lambda e: print(f"[{e['t']:>7}s] {e['stage']:<10} {e['message']}")).run()
+    res["saved_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")  # real run time for the saved-run list
     out = config.WORK_DIR / "last_result.json"
     out.write_text(json.dumps(res, indent=2, default=str))
     print("\nstatus:", res["status"], "| error:", res["error"])

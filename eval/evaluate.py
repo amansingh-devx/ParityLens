@@ -86,6 +86,7 @@ def run_one(method: str, cobol: str, exe: Path) -> dict:
     art.mkdir(parents=True, exist_ok=True)
     (art / "translation.py").write_text(code or "")
     (art / "score.json").write_text(json.dumps(sc, indent=2, default=str))
+    res["saved_at"] = row["timestamp_utc"]  # real run time for the saved-run list
     (art / "raw_result.json").write_text(json.dumps(res, indent=2, default=str))
     return row
 

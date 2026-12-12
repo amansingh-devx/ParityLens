@@ -8,6 +8,12 @@ const tabId = t => t.replace(/\s+/g, '-')
 
 const MAX_POLL_FAILURES = 3 // consecutive failed polls tolerated (with backoff) before reporting lost contact
 
+// A saved run's real time (from /api/runs run_time), shown in UTC; null when nothing recorded it.
+const fmtRunTime = rt => {
+  const d = rt?.at ? new Date(rt.at) : null
+  return d && !isNaN(d) ? `${d.toISOString().slice(0, 16).replace('T', ' ')} UTC` : null
+}
+
 const fmtRanges = rs => rs.map(([a, b]) => (a === b ? `${a}` : `${a}–${b}`)).join(', ')
 
 // The narrowest [start, end] range among functions whose `key` ranges contain `line`.
@@ -199,8 +205,11 @@ export default function App() {
                 <span>{r.model || 'model not recorded'}</span><span>·</span><span>{r.attempts} attempt{r.attempts === 1 ? '' : 's'}</span>
               </div>
               <div className="runcard-foot">
-                <span className="muted small">{r.saved_at}</span>
-                <button className="primary" onClick={() => openSaved(r.id)} disabled={running} aria-label={`Open saved run ${r.source} from ${r.saved_at}`}>Open saved run</button>
+                {fmtRunTime(r.run_time)
+                  ? <span className="muted small" title={`Run time: ${r.run_time.source}`}>{fmtRunTime(r.run_time)}</span>
+                  : <span className="muted small" title="This saved run does not record when it ran">committed run</span>}
+                <button className="primary" onClick={() => openSaved(r.id)} disabled={running}
+                  aria-label={`Open saved run ${r.source}, ${fmtRunTime(r.run_time) || 'committed run'}`}>Open saved run</button>
               </div>
             </div>
           )
@@ -332,7 +341,8 @@ export default function App() {
         <section className="card">
           <div className="card-head">
             <h2>Progress {running && <><span className="spinner" aria-hidden="true" /><span className="visually-hidden">running</span></>}</h2>
-            {result?.saved_run && <span className="pill saved">Saved run from {result.saved_run.saved_at} · timings are from that run</span>}
+            {result?.saved_run && <span className="pill saved">
+              {fmtRunTime(result.saved_run.run_time) ? `Saved run from ${fmtRunTime(result.saved_run.run_time)}` : 'Committed saved run'} · timings are from that run</span>}
           </div>
           <ol className="events">
             {job.events.map((e, i) => <li key={i}><code>{e.t}s</code> <b>{e.stage}</b> {e.message}</li>)}

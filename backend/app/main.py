@@ -4,10 +4,11 @@ import csv
 import hmac
 import os
 import json
+import re
 import shutil
 import threading
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
@@ -121,6 +122,33 @@ def _saved_runs() -> dict:
     return runs
 
 
+EVAL_RUN_ID = re.compile(r"^(\d{8}T\d{6})-")
+
+
+def _eval_csv_rows() -> list[dict]:
+    path = Path(os.getenv("EVAL_CSV", config.ROOT / "eval" / "results.csv"))
+    if not path.is_file():
+        return []
+    with path.open(newline="") as f:
+        return list(csv.DictReader(f))
+
+
+def _run_time(run_id: str, result: dict) -> dict | None:
+    """When a saved run actually ran, from recorded data only; None if nothing records it.
+
+    The file's mtime is not used: for committed runs it is just when the repo was checked out."""
+    if result.get("saved_at"):
+        return {"at": result["saved_at"], "source": "recorded when the run was saved"}
+    finished = {r.get("run_id"): r.get("timestamp_utc") for r in _eval_csv_rows()}.get(run_id)
+    if finished:
+        return {"at": finished, "source": "finish time in eval/results.csv"}
+    m = EVAL_RUN_ID.match(run_id)
+    if m:
+        started = datetime.strptime(m[1], "%Y%m%dT%H%M%S").replace(tzinfo=timezone.utc)
+        return {"at": started.isoformat(), "source": "start time in the eval run id"}
+    return None
+
+
 @app.get("/api/runs")
 def list_runs():
     out = []
@@ -132,7 +160,7 @@ def list_runs():
         best = next((a for a in r.get("attempts", []) if a["n"] == r.get("selected_attempt")), None)
         saved = datetime.fromtimestamp(path.stat().st_mtime).strftime("%Y-%m-%d %H:%M")
         out.append({"id": rid, "saved_at": saved, "model": r.get("model"), "status": r.get("status"),
-                    "attempts": len(r.get("attempts", [])),
+                    "attempts": len(r.get("attempts", [])), "run_time": _run_time(rid, r),
                     "parity": f"{best['identical']}/{best['total']}" if best else "-",
                     "source": {"cli-last": "make run (CLI)"}.get(rid, "committed demo run" if path.parent.name == "demo_runs" else "make eval")})
     return out
@@ -145,7 +173,8 @@ def open_run(run_id: str):
         raise HTTPException(404, "Unknown saved run")
     result = json.loads(path.read_text())
     result.setdefault("output_layout", diff.output_layout())  # older saved runs predate this field
-    result["saved_run"] = {"id": run_id, "saved_at": datetime.fromtimestamp(path.stat().st_mtime).strftime("%Y-%m-%d %H:%M")}
+    result["saved_run"] = {"id": run_id, "saved_at": datetime.fromtimestamp(path.stat().st_mtime).strftime("%Y-%m-%d %H:%M"),
+                           "run_time": _run_time(run_id, result)}
     job_id = uuid.uuid4().hex[:12]
     JOBS[job_id] = {"id": job_id, "state": "done", "events": result.get("events", []), "result": result, "pipeline": None}
     return {"job_id": job_id}
@@ -154,12 +183,8 @@ def open_run(run_id: str):
 @app.get("/api/eval")
 def eval_results():
     """Read-only: the rows of eval/results.csv (same path eval/evaluate.py writes). [] if missing."""
-    path = Path(os.getenv("EVAL_CSV", config.ROOT / "eval" / "results.csv"))
-    if not path.is_file():
-        return []
+    rows = _eval_csv_rows()
     secrets = [s for s in (config.GEMINI_API_KEY, config.ACCESS_CODE) if s]
-    with path.open(newline="") as f:
-        rows = list(csv.DictReader(f))
     # Defensive: never echo a configured secret even if one ended up in an error message.
     return [{k: ("[redacted]" if any(x in (v or "") for x in secrets) else v) for k, v in row.items() if k} for row in rows]
 
