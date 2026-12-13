@@ -1,76 +1,91 @@
-import React, { useEffect, useMemo, useState } from 'react'
-import { CodePane, Evidence, Attempts, Rules, EdgeCases, ExportBar, Evaluation } from './components.jsx'
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Evidence, Attempts, Rules, EdgeCases, ExportBar, Evaluation } from './components.jsx'
 import { Records } from './Records.jsx'
-import { api, checkCobolFile, checkInputFile, COBOL_EXTENSIONS, MAX_COBOL_BYTES, MAX_INPUT_BYTES } from './api.js'
-
-const TABS = ['records', 'attempts', 'rules', 'edge cases', 'evaluation']
-const tabId = t => t.replace(/\s+/g, '-')
+import { api, checkCobolFile, checkInputFile, COBOL_EXTENSIONS, MAX_COBOL_BYTES } from './api.js'
+import { CodeEditor } from './workbench/CodeEditor.jsx'
+import { Pipeline } from './workbench/Pipeline.jsx'
+import { InputsPanel, SavedRuns } from './workbench/Sidebar.jsx'
+import { Summary, SplitBar } from './workbench/Summary.jsx'
+import { Logs } from './workbench/Logs.jsx'
+import { Header, StatusBar } from './workbench/Frame.jsx'
+import { diffMarkers, fmtRanges, fmtRunTime, narrowestFunction, pipelineFromJob, plural, programId } from './lib/run.js'
 
 const MAX_POLL_FAILURES = 3 // consecutive failed polls tolerated (with backoff) before reporting lost contact
-
-// A saved run's real time (from /api/runs run_time), shown in UTC; null when nothing recorded it.
-const fmtRunTime = rt => {
-  const d = rt?.at ? new Date(rt.at) : null
-  return d && !isNaN(d) ? `${d.toISOString().slice(0, 16).replace('T', ' ')} UTC` : null
-}
-
-const fmtRanges = rs => rs.map(([a, b]) => (a === b ? `${a}` : `${a}–${b}`)).join(', ')
-
-// The narrowest [start, end] range among functions whose `key` ranges contain `line`.
-function narrowestFunction(functions, key, line) {
-  let best = null
-  for (const f of functions || []) {
-    const ranges = key === 'python_lines' ? (f.python_lines ? [f.python_lines] : []) : f[key] || []
-    for (const [a, b] of ranges) {
-      if (line >= a && line <= b && (!best || b - a < best.width)) best = { name: f.name, width: b - a }
-    }
-  }
-  return best?.name || null
-}
-
-// Gemini retries / model fallbacks, from the real call log (only available once the run is done).
-function geminiIssues(result) {
-  const log = result?.gemini_log || []
-  const failed = log.filter(e => e.status !== 200)
-  const fallbacks = []
-  log.forEach((e, i) => {
-    if (e.status !== 200 || !e.model) return
-    const prevFail = log.slice(0, i).reverse().find(p => p.stage === e.stage && p.status !== 200 && p.model && p.model !== e.model)
-    const prevOk = log.slice(0, i).some(p => p.stage === e.stage && p.status === 200)
-    if (prevFail && !prevOk) fallbacks.push({ stage: e.stage, from: prevFail.model, status: prevFail.status, to: e.model })
-  })
-  return { failed, fallbacks, retries: result?.usage?.retries || 0, nFallbacks: result?.usage?.fallbacks || 0 }
-}
+const countRecords = text => text.split('\n').filter(l => l.trim()).length
 
 export default function App() {
+  const [view, setView] = useState('workbench')
   const [health, setHealth] = useState(null)
+  const [healthError, setHealthError] = useState('')
   const [samples, setSamples] = useState({ cobol: [], inputs: [] })
+  const [savedRuns, setSavedRuns] = useState([])
+  const [runsError, setRunsError] = useState('')
+
+  // Next-run configuration
   const [cobolSample, setCobolSample] = useState('INTCALC.cbl')
   const [cobolFile, setCobolFile] = useState(null)
+  const [cobolText, setCobolText] = useState(null)
+  const [cobolError, setCobolError] = useState('')
   const [inputSamples, setInputSamples] = useState(['normal.dat', 'edge_cases.dat'])
   const [inputFiles, setInputFiles] = useState([])
+  const [inputError, setInputError] = useState('')
+  const [inputInfo, setInputInfo] = useState({})
   const [useEdge, setUseEdge] = useState(true)
+  const [accessCode, setAccessCode] = useState('')
   const [formError, setFormError] = useState('')
+
+  // Open run
   const [jobId, setJobId] = useState(null)
   const [job, setJob] = useState(null)
+  const [runMeta, setRunMeta] = useState(null) // { kind: 'live' | 'saved', cobolName?, savedId? }
+  const [poll, setPoll] = useState({ state: 'idle', failures: 0, error: '' })
+  const [pollNonce, setPollNonce] = useState(0)
+
+  // Workbench view state
+  const [leftTab, setLeftTab] = useState('cobol')
+  const [preview, setPreview] = useState(null) // 'sample:<name>' | 'upload:<i>'
+  const [previewText, setPreviewText] = useState(null)
+  const [viewAttempt, setViewAttempt] = useState(null)
+  const [showChanges, setShowChanges] = useState(true)
   const [selected, setSelected] = useState(null)
   const [decisions, setDecisions] = useState({})
-  const [tab, setTab] = useState('records')
-  const [savedRuns, setSavedRuns] = useState([])
-  const [savedPick, setSavedPick] = useState('')
-  const [accessCode, setAccessCode] = useState('')
-  const [cobolError, setCobolError] = useState('')
-  const [inputError, setInputError] = useState('')
-  const [poll, setPoll] = useState({ state: 'idle', failures: 0, error: '' }) // idle | ok | reconnecting | lost
-  const [pollNonce, setPollNonce] = useState(0)
   const [linkNote, setLinkNote] = useState('')
+  const [tab, setTab] = useState('summary')
+  const [recordsFile, setRecordsFile] = useState(null)
+  const [panelH, setPanelH] = useState(() => Math.round(window.innerHeight * 0.38))
 
   useEffect(() => {
-    api('/api/health').then(setHealth).catch(e => setFormError('Backend unreachable: ' + e.message))
+    api('/api/health').then(setHealth).catch(e => setHealthError(e.message))
     api('/api/samples').then(setSamples).catch(() => {})
-    api('/api/runs').then(r => { setSavedRuns(r); if (r.length) setSavedPick(r[0].id) }).catch(() => {})
+    api('/api/runs').then(setSavedRuns).catch(e => setRunsError('Could not load saved runs: ' + e.message))
   }, [])
 
+  // Record counts of the bundled input samples (real file contents).
+  useEffect(() => {
+    samples.inputs.forEach(s => api(`/api/samples/${encodeURIComponent(s)}`)
+      .then(t => setInputInfo(m => ({ ...m, [`sample:${s}`]: countRecords(t) }))).catch(() => {}))
+  }, [samples.inputs])
+
+  // Source text of the COBOL selected for the next run.
+  useEffect(() => {
+    let live = true
+    setCobolText(null)
+    const p = cobolFile ? cobolFile.text() : cobolSample ? api(`/api/samples/${encodeURIComponent(cobolSample)}`) : Promise.resolve(null)
+    p.then(t => live && setCobolText(t)).catch(e => live && setCobolText(`*> Could not load source: ${e.message}`))
+    return () => { live = false }
+  }, [cobolFile, cobolSample])
+
+  // Preview of a test input file in the left editor.
+  useEffect(() => {
+    if (!preview) { setPreviewText(null); return }
+    let live = true
+    const i = preview.indexOf(':'), kind = preview.slice(0, i), key = preview.slice(i + 1)
+    const p = kind === 'sample' ? api(`/api/samples/${encodeURIComponent(key)}`) : inputFiles[+key]?.text() ?? Promise.resolve('')
+    p.then(t => live && setPreviewText(t)).catch(e => live && setPreviewText(`Could not load file: ${e.message}`))
+    return () => { live = false }
+  }, [preview, inputFiles])
+
+  // Poll the open job until it is done.
   useEffect(() => {
     if (!jobId) return
     let stop = false, timer = null, failures = 0
@@ -94,28 +109,41 @@ export default function App() {
     return () => { stop = true; clearTimeout(timer) }
   }, [jobId, pollNonce])
 
+  const result = job?.result
+  const running = !!job && job.state !== 'done'
+  const busy = running || (!!jobId && !job && poll.state !== 'lost')
+  const done = job?.state === 'done'
+
+  // When a live job finishes, move from the log to its summary.
+  useEffect(() => { if (done) setTab(t => (t === 'log' && result?.attempts?.length ? 'summary' : t)) }, [done])
+
   const resetRun = () => {
-    setFormError(''); setJob(null); setSelected(null); setDecisions({}); setLinkNote('')
-    setPoll({ state: 'idle', failures: 0, error: '' })
+    setFormError(''); setJob(null); setJobId(null); setSelected(null); setDecisions({}); setLinkNote('')
+    setViewAttempt(null); setRecordsFile(null); setPoll({ state: 'idle', failures: 0, error: '' }); setLeftTab('cobol')
   }
 
   const onCobolFile = e => {
     const f = e.target.files[0] || null
     const err = f ? checkCobolFile(f) : ''
     setCobolError(err)
-    if (err) e.target.value = ''
-    setCobolFile(err ? null : f)
+    e.target.value = ''
+    if (!err && f) setCobolFile(f)
   }
 
   const onInputFiles = e => {
     const files = [...e.target.files]
-    const err = files.map(checkInputFile).filter(Boolean).join(' ')
-    setInputError(err)
-    if (err) e.target.value = ''
-    setInputFiles(err ? [] : files)
+    e.target.value = ''
+    setInputError(files.map(checkInputFile).filter(Boolean).join(' '))
+    const ok = files.filter(f => !checkInputFile(f))
+    setInputFiles(cur => [...cur.filter(c => !ok.some(f => f.name === c.name)), ...ok])
+  }
+  const removeInput = i => {
+    setInputFiles(cur => cur.filter((_, j) => j !== i))
+    if (preview?.startsWith('upload:')) { setPreview(null); setLeftTab('cobol') }
   }
 
-  const start = async () => {
+  const start = useCallback(async () => {
+    if (busy) return
     resetRun()
     const fd = new FormData()
     if (cobolFile) fd.append('cobol_file', cobolFile)
@@ -124,312 +152,338 @@ export default function App() {
     fd.append('input_samples', inputSamples.join(','))
     fd.append('use_edge_cases', useEdge ? 'true' : 'false')
     fd.append('access_code', accessCode)
+    setRunMeta({ kind: 'live', cobolName: cobolFile ? cobolFile.name : cobolSample })
+    setTab('log')
     try {
       const { job_id } = await api('/api/jobs', { method: 'POST', body: fd })
       setJobId(job_id)
-    } catch (e) { setFormError(e.message); setJobId(null) }
-  }
+    } catch (e) { setFormError(e.message); setRunMeta(null); setTab('summary') }
+  }, [busy, cobolFile, cobolSample, inputFiles, inputSamples, useEdge, accessCode])
 
-  const openSaved = async (id = savedPick) => {
+  const openSaved = async id => {
     resetRun()
-    setSavedPick(id)
+    setRunMeta({ kind: 'saved', savedId: id })
+    setTab('summary')
     try {
-      const { job_id } = await api(`/api/runs/${id}/open`, { method: 'POST' })
+      const { job_id } = await api(`/api/runs/${encodeURIComponent(id)}/open`, { method: 'POST' })
       setJobId(job_id)
-    } catch (e) { setFormError(e.message) }
+    } catch (e) { setFormError(e.message); setRunMeta(null) }
   }
 
-  const result = job?.result
-  const attempt = result?.attempts?.find(a => a.n === result.selected_attempt)
-  const fn = result?.functions?.find(f => f.name === selected)
-  const running = job && job.state !== 'done'
+  const closeRun = () => { resetRun(); setRunMeta(null); setTab('summary') }
 
-  const decide = (name, decision, code) => setDecisions(d => ({ ...d, [name]: { decision, code } }))
+  // Ctrl/Cmd + Enter runs Translate & Verify.
+  useEffect(() => {
+    const onKey = e => { if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && view === 'workbench') { e.preventDefault(); start() } }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [start, view])
+
+  // ----- derived view data -----
+  const attempt = result?.attempts?.find(a => a.n === result.selected_attempt)
+  const shownN = viewAttempt ?? attempt?.n
+  const shown = result?.attempts?.find(a => a.n === shownN)
+  const shownIsSelected = !!shown && shown.n === attempt?.n
+  const shownCode = shownIsSelected ? result.code : shown?.code
+  const fn = result?.functions?.find(f => f.name === selected)
+  const pipe = useMemo(() => pipelineFromJob(job), [job])
 
   const cobolHighlight = useMemo(() => fn?.cobol_lines || [], [fn])
-  const pyHighlight = useMemo(() => (fn?.python_lines ? [fn.python_lines] : []), [fn])
+  const pyHighlight = useMemo(() => (shownIsSelected && fn?.python_lines ? [fn.python_lines] : []), [fn, shownIsSelected])
+  const pyMarks = useMemo(() => (showChanges && shown?.code_diff ? diffMarkers(shown.code_diff) : {}), [showChanges, shown])
+  const pyFnMarks = useMemo(() => {
+    if (!shownIsSelected) return {}
+    const m = {}
+    for (const f of result?.functions || []) if (f.python_lines) m[f.python_lines[0]] = { name: f.name, status: f.status }
+    return m
+  }, [result, shownIsSelected])
+  const cobolFnMarks = useMemo(() => {
+    const m = {}
+    for (const f of result?.functions || []) for (const [a] of f.cobol_lines || []) if (!m[a]) m[a] = { name: f.name, status: f.status }
+    return m
+  }, [result])
 
   const pickLine = (key, label) => line => {
     const name = narrowestFunction(result?.functions, key, line)
-    if (name) { setSelected(name); setLinkNote('') }
+    if (name) { setSelected(name); setLinkNote(''); setTab('functions') }
     else setLinkNote(`No function is mapped to ${label} line ${line}.`)
   }
-  const pickPythonLine = pickLine('python_lines', 'Python')
-  const pickCobolLine = pickLine('cobol_lines', 'COBOL')
-  const selectFn = name => { setSelected(name); setLinkNote('') }
+  const decide = (name, decision, code) => setDecisions(d => ({ ...d, [name]: { decision, code } }))
+  const showAttemptCode = n => setViewAttempt(n === attempt?.n ? null : n)
+  const showDiffs = file => { setRecordsFile({ name: file }); setTab('differences') }
 
-  const cobolLabel = fn && (fn.cobol_lines.length ? `${fn.name}: COBOL lines ${fmtRanges(fn.cobol_lines)}` : `${fn.name}: no COBOL lines mapped`)
-  const pyLabel = fn && (fn.python_lines ? `${fn.name}: Python lines ${fmtRanges([fn.python_lines])}` : `${fn.name}: not found in the Python code`)
+  // ----- left editor -----
+  const runSource = result?.cobol_source
+  const runProgram = programId(runSource)
+  const cobolTabLabel = runSource
+    ? (runMeta?.kind === 'live' ? runMeta.cobolName : runProgram ? `${runProgram} (PROGRAM-ID)` : 'COBOL source')
+    : cobolFile ? cobolFile.name : cobolSample || 'COBOL source'
+  const previewName = preview ? (preview.startsWith('sample:') ? preview.slice(7) : inputFiles[+preview.slice(7)]?.name) : null
+  const leftTabs = [{ id: 'cobol', label: cobolTabLabel, lang: 'cobol' }]
+  if (preview && previewName) leftTabs.push({ id: 'preview', label: previewName, lang: 'data', onClose: () => { setPreview(null); setLeftTab('cobol') } })
+  const onLeft = leftTab === 'preview' && !!preview
+  const leftCode = onLeft ? previewText : runSource ?? cobolText
 
-  const gem = geminiIssues(result)
-  const failEvents = (job?.events || []).filter(e => /^(FAILED|skipped):/.test(e.message))
-  const lastEvent = job?.events?.[job.events.length - 1]
-  const waitingOnGemini = running && lastEvent && /^Gemini:/.test(lastEvent.message)
-  const liveNeedsCode = !!health?.access_code_required
+  const sourceToolbar = (
+    <>
+      <span className="lang-chip cobol">COBOL</span>
+      <label className="tb-field">
+        <span className="visually-hidden">COBOL source for the next run</span>
+        <select value={cobolFile ? '' : cobolSample} onChange={e => { setCobolFile(null); setCobolError(''); setCobolSample(e.target.value) }} disabled={busy}>
+          {cobolFile && <option value="">{cobolFile.name} (uploaded)</option>}
+          {samples.cobol.map(s => <option key={s} value={s}>{s}</option>)}
+        </select>
+      </label>
+      <label className={`btn small ${busy ? 'disabled' : ''}`} title={`${COBOL_EXTENSIONS.join(' ')} · max ${MAX_COBOL_BYTES.toLocaleString('en-US')} bytes`}>
+        <input type="file" className="visually-hidden" accept={COBOL_EXTENSIONS.join(',')} onChange={onCobolFile} disabled={busy} aria-label="Upload a COBOL module" />
+        Upload…
+      </label>
+      {cobolFile && <button className="btn small ghost" onClick={() => setCobolFile(null)} disabled={busy}>Use sample</button>}
+      <span className="spacer" />
+      {leftCode != null && !onLeft && <span className="dim small">{plural(leftCode.split('\n').length, 'line')}</span>}
+      {onLeft && previewText != null && <span className="dim small">{plural(countRecords(previewText), 'record')}</span>}
+    </>
+  )
+  const leftInfo = cobolError ? <span className="bad">{cobolError}</span>
+    : onLeft ? <span>Test input preview (read-only). Each line is one input record.</span>
+    : runSource ? <span>Source of the open {runMeta?.kind === 'saved' ? 'saved' : 'live'} run. The picker above sets the source for the next run.</span>
+    : null
 
-  const loading = !!jobId && !job && poll.state !== 'lost' && !formError
-  const fmtNum = n => (n ?? 0).toLocaleString('en-US')
+  // ----- right editor -----
+  const pyTabs = [{ id: 'py', label: 'translation.py', lang: 'python', title: shown ? `Attempt #${shown.n}` : 'Not generated yet' }]
+  const pyToolbar = (
+    <>
+      <span className="lang-chip python">Python 3</span>
+      {result?.attempts?.length > 0 && (
+        <label className="tb-field">
+          <span className="dim small">Attempt</span>
+          <select value={shownN} onChange={e => showAttemptCode(+e.target.value)}>
+            {result.attempts.map(a => <option key={a.n} value={a.n}>#{a.n} · {a.identical}/{a.total}{a.n === attempt?.n ? ' (selected result)' : ''}</option>)}
+          </select>
+        </label>
+      )}
+      {shown?.code_diff && (
+        <label className="tb-check"><input type="checkbox" checked={showChanges} onChange={e => setShowChanges(e.target.checked)} />
+          Changes vs previous attempt</label>
+      )}
+      <span className="spacer" />
+      {shownCode != null && <span className="dim small">{plural(shownCode.split('\n').length, 'line')}</span>}
+      {shownCode != null && <button className="btn small ghost" onClick={() => navigator.clipboard?.writeText(shownCode)} title="Copy this attempt's code">Copy</button>}
+    </>
+  )
+  const currentStage = running && job?.events?.length ? job.events[job.events.length - 1] : null
+  const pyEmpty = busy ? (
+    <div className="empty-state">
+      <span className="spin" aria-hidden="true" />
+      <b>{runMeta?.kind === 'saved' ? 'Opening saved run' : 'Translation in progress'}</b>
+      <span>{currentStage ? `${currentStage.stage}: ${currentStage.message}` : 'Starting the job…'}</span>
+      {runMeta?.kind === 'live' && <span className="dim">The Python code appears here when the job finishes. Live events are in the Log tab.</span>}
+    </div>
+  ) : result?.error ? (
+    <div className="empty-state">
+      <b className="bad">No translation was produced</b>
+      <span>The run failed at stage “{result.error.stage}”. Details are in the Log tab.</span>
+    </div>
+  ) : (
+    <div className="empty-state">
+      <b>No translation yet</b>
+      <span>Choose a COBOL source and test inputs, then run <kbd>Translate &amp; Verify</kbd>.</span>
+      <span className="dim">Or open a saved run from the sidebar to see its stored results without calling Gemini.</span>
+    </div>
+  )
+  const pyInfo = shown && !shownIsSelected ? <span className="warn-t">Viewing attempt #{shown.n}. The run's selected result is #{attempt?.n}; function links apply to that attempt only.</span>
+    : fn && shownIsSelected ? <span>{fn.name}: {fn.python_lines ? `Python lines ${fmtRanges([fn.python_lines])}` : 'not found in the Python code'}</span>
+    : null
 
-  // WAI-ARIA tabs: arrow keys move between tabs, Home/End jump to the ends.
+  // ----- bottom panel -----
+  const nDiff = attempt ? attempt.total - attempt.identical : 0
+  const TABS = [
+    { id: 'summary', label: 'Summary', needsResult: true },
+    { id: 'differences', label: 'Differences', count: attempt ? nDiff : null, tone: nDiff ? 'bad' : '', needsResult: true },
+    { id: 'functions', label: 'Functions', count: result?.functions?.length, needsResult: true },
+    { id: 'attempts', label: 'Attempts', count: result?.attempts?.length, needsResult: true },
+    { id: 'log', label: 'Log', count: job?.events?.length || null },
+    { id: 'rules', label: 'Rules', count: result?.rules?.length, needsResult: true },
+    { id: 'edge', label: 'Edge cases', count: result?.edge_cases?.length, needsResult: true },
+  ]
   const onTabKey = e => {
-    const i = TABS.indexOf(tab)
-    const next = { ArrowRight: (i + 1) % TABS.length, ArrowLeft: (i - 1 + TABS.length) % TABS.length, Home: 0, End: TABS.length - 1 }[e.key]
+    const ids = TABS.filter(t => !t.needsResult || result).map(t => t.id), i = ids.indexOf(tab)
+    const next = { ArrowRight: (i + 1) % ids.length, ArrowLeft: (i - 1 + ids.length) % ids.length, Home: 0, End: ids.length - 1 }[e.key]
     if (next === undefined) return
-    e.preventDefault()
-    setTab(TABS[next])
-    document.getElementById(`tab-${tabId(TABS[next])}`)?.focus()
+    e.preventDefault(); setTab(ids[next]); document.getElementById(`ptab-${ids[next]}`)?.focus()
   }
 
-  const savedCard = savedRuns.length > 0 && (
-    <section className="card">
-      <div className="card-head">
-        <h2>Saved runs</h2>
-        <span className="muted">Real results from earlier runs, shown without calling Gemini again.</span>
-      </div>
-      {liveNeedsCode && <p className="intro">Live runs need an access code. Saved runs below are real results and open for everyone.</p>}
-      <div className="runcards">
-        {savedRuns.map(r => {
-          const [ok, total] = String(r.parity).split('/').map(Number)
-          const pct = total > 0 ? (100 * ok) / total : null
-          return (
-            <div key={r.id} className={`runcard ${savedPick === r.id && result?.saved_run?.id === r.id ? 'sel' : ''}`}>
-              <div className="runcard-head">
-                <h3 className="runcard-source">{r.source}</h3>
-                <span className={`badge ${r.status === 'parity' ? 'pass' : 'fail'}`}>{r.status || 'unknown'}</span>
-              </div>
-              <div className="runcard-parity">
-                <span className="big-num">{r.parity}</span><span className="muted"> identical records</span>
-              </div>
-              {pct != null && <div className="bar" role="img" aria-label={`${r.parity} records identical`}><span style={{ width: `${pct}%` }} className={pct === 100 ? 'full' : ''} /></div>}
-              <div className="runcard-meta">
-                <span>{r.model || 'model not recorded'}</span><span>·</span><span>{r.attempts} attempt{r.attempts === 1 ? '' : 's'}</span>
-              </div>
-              <div className="runcard-foot">
-                {fmtRunTime(r.run_time)
-                  ? <span className="muted small" title={`Run time: ${r.run_time.source}`}>{fmtRunTime(r.run_time)}</span>
-                  : <span className="muted small" title="This saved run does not record when it ran">committed run</span>}
-                <button className="primary" onClick={() => openSaved(r.id)} disabled={running}
-                  aria-label={`Open saved run ${r.source}, ${fmtRunTime(r.run_time) || 'committed run'}`}>Open saved run</button>
-              </div>
-            </div>
-          )
-        })}
-      </div>
-    </section>
-  )
+  // Resizable split between the editors and the results panel.
+  const dragRef = useRef(null)
+  const clampH = h => Math.max(120, Math.min(window.innerHeight - 260, h))
+  const onSplitDown = e => {
+    e.preventDefault()
+    dragRef.current = { y: e.clientY, h: panelH }
+    const move = ev => setPanelH(clampH(dragRef.current.h - (ev.clientY - dragRef.current.y)))
+    const up = () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up) }
+    window.addEventListener('pointermove', move); window.addEventListener('pointerup', up)
+  }
+  const onSplitKey = e => {
+    const d = { ArrowUp: 40, ArrowDown: -40 }[e.key]
+    if (d) { e.preventDefault(); setPanelH(h => clampH(h + d)) }
+  }
+
+  const runLabel = runMeta?.kind === 'saved' ? `Saved run · ${runMeta.savedId}` : runMeta?.kind === 'live' ? `Live run · ${runMeta.cobolName}` : 'Next run'
+  const savedWhen = result?.saved_run ? fmtRunTime(result.saved_run.run_time) : null
+  const liveNeedsCode = !!health?.access_code_required
+  const models = (result?.usage?.models_used?.length ? result.usage.models_used : [result?.model]).filter(Boolean).join(' + ')
+  const summary = a => <Summary result={result} attempt={a} onShowDiffs={showDiffs} onShowAttempt={showAttemptCode} onShowFunctions={() => setTab('functions')} />
+
+  const panelBody = () => {
+    if (tab === 'log') return <div className="panel-pad"><Logs job={job} result={result} running={running} /></div>
+    if (!result) {
+      return (
+        <div className="panel-empty">
+          {busy ? <><span className="spin" aria-hidden="true" /> Waiting for the job to finish. Live events are in the Log tab.</>
+            : <>Verification results appear here after a run. Run <kbd>Translate &amp; Verify</kbd>, or open a saved run.</>}
+        </div>
+      )
+    }
+    if (!attempt && tab !== 'rules' && tab !== 'edge') return <div className="panel-pad">{summary(null)}</div>
+    switch (tab) {
+      case 'summary': return <div className="panel-pad">{summary(attempt)}</div>
+      case 'differences': return <div className="panel-pad"><Records attempts={result.attempts} selected={result.selected_attempt} layout={result.output_layout} initialFile={recordsFile} /></div>
+      case 'functions': return (
+        <div className="fn-view">
+          <div className="fn-table-wrap">
+            <table className="dtable fn-table">
+              <thead><tr><th>function</th><th>status</th><th>COBOL</th><th>Python</th><th className="num">parity</th><th>decision</th></tr></thead>
+              <tbody>{result.functions.map(f => (
+                <tr key={f.name} className={`clickrow ${selected === f.name ? 'sel' : ''}`} onClick={() => { setSelected(f.name); setLinkNote('') }}>
+                  <td><button className="linkbtn mono" aria-pressed={selected === f.name}>{f.name}</button>{f.needs_review && <span className="sdot review" title="needs human review" />}</td>
+                  <td><span className={`lbl ${f.status}`}>{f.status}</span></td>
+                  <td className="mono dim">{f.cobol_lines.length ? fmtRanges(f.cobol_lines) : '–'}</td>
+                  <td className="mono dim">{f.python_lines ? fmtRanges([f.python_lines]) : '–'}</td>
+                  <td className="num">{f.parity_pct}%</td>
+                  <td>{decisions[f.name] ? <span className={`lbl decided ${decisions[f.name].decision}`}>{decisions[f.name].decision}</span> : <span className="dim">–</span>}</td>
+                </tr>
+              ))}</tbody>
+            </table>
+            <ExportBar result={result} decisions={decisions} api={api} />
+          </div>
+          <div className="fn-detail">
+            {linkNote && <p className="msg warn" role="status">{linkNote}</p>}
+            {fn ? <Evidence fn={fn} code={result.code} decision={decisions[fn.name]} onDecide={decide} jobId={jobId} api={api} accessCode={accessCode}
+              canReverify={runMeta?.kind === 'live'} />
+              : <p className="dim">Select a function, or click a line in either editor, to see its evidence and linked lines.</p>}
+          </div>
+        </div>
+      )
+      case 'attempts': return <div className="panel-pad"><Attempts attempts={result.attempts} selected={result.selected_attempt} onShowCode={showAttemptCode} /></div>
+      case 'rules': return <div className="panel-pad"><Rules rules={result.rules} /></div>
+      case 'edge': return <div className="panel-pad"><EdgeCases cases={result.edge_cases} /></div>
+      default: return null
+    }
+  }
 
   return (
     <div className="app">
-      <header className="appheader">
-        <div className="brand">
-          <span className="logo" aria-hidden="true">PL</span>
-          <div>
-            <h1>ParityLens</h1>
-            <p className="tagline">COBOL → Python with executable parity checks</p>
-          </div>
-        </div>
-        <div className="pills">
-          {health && <span className="pill" title={`fallbacks: ${(health.fallback_models || []).join(', ')}`}>model: <b>{health.model}</b> (+{(health.fallback_models || []).length} fallbacks)</span>}
-          {health && !health.gemini_key_configured && <span className="pill bad">GEMINI_API_KEY not set</span>}
-          {health && !health.cobc && <span className="pill bad">cobc missing</span>}
-        </div>
-      </header>
+      <Header health={health} healthError={healthError} view={view} onView={setView} />
 
-      <div className="banner" role="note"><span className="banner-icon" aria-hidden="true">!</span>Generated code is a proposal. Parity holds only for tested inputs.</div>
+      {view === 'evaluation' ? (
+        <main className="evalview">
+          <div className="evalview-head"><h1>Evaluation</h1></div>
+          <Evaluation api={api} />
+        </main>
+      ) : (
+        <div className="workbench">
+          <aside className="sidebar" aria-label="Run configuration and history">
+            <InputsPanel samples={samples.inputs} selected={inputSamples}
+              onToggle={(s, on) => setInputSamples(v => on ? [...v, s] : v.filter(x => x !== s))}
+              uploads={inputFiles} onUpload={onInputFiles} onRemove={removeInput} info={inputInfo}
+              previewing={onLeft ? preview : null}
+              onPreview={key => { setPreview(key); setLeftTab('preview') }}
+              useEdge={useEdge} onUseEdge={setUseEdge} error={inputError} disabled={busy} />
+            <SavedRuns runs={savedRuns} openId={runMeta?.kind === 'saved' ? runMeta.savedId : null} onOpen={openSaved} disabled={busy} loadError={runsError} />
+          </aside>
 
-      {liveNeedsCode && savedCard}
-
-      <section className="card setup">
-        <div className="card-head"><h2>New live run</h2></div>
-        <ol className="steps">
-          <li className="step">
-            <div className="step-head"><span className="step-num" aria-hidden="true">1</span><h3>COBOL module</h3></div>
-            <label className="field-label" htmlFor="cobol-sample">Sample</label>
-            <select id="cobol-sample" value={cobolSample} disabled={!!cobolFile} onChange={e => setCobolSample(e.target.value)}>
-              {samples.cobol.map(s => <option key={s}>{s}</option>)}
-            </select>
-            {cobolFile && <span className="muted small">Sample not used: an uploaded file is selected.</span>}
-            <div className="or">or upload</div>
-            <label className="filepick">
-              <input type="file" className="visually-hidden" accept={COBOL_EXTENSIONS.join(',')} onChange={onCobolFile} aria-label="Upload a COBOL module" />
-              <span className="filepick-btn">Choose file…</span>
-              <span className={`filepick-name ${cobolFile ? '' : 'muted'}`}>{cobolFile ? cobolFile.name : 'No file chosen'}</span>
-            </label>
-            <span className="muted small">{COBOL_EXTENSIONS.join(' ')} · max {MAX_COBOL_BYTES.toLocaleString('en-US')} bytes</span>
-            {cobolError && <div className="error inline" role="alert">{cobolError}</div>}
-          </li>
-          <li className="step">
-            <div className="step-head"><span className="step-num" aria-hidden="true">2</span><h3>Input files</h3></div>
-            <div className="checks">
-              {samples.inputs.map(s => (
-                <label key={s} className="check">
-                  <input type="checkbox" checked={inputSamples.includes(s)}
-                    onChange={e => setInputSamples(v => e.target.checked ? [...v, s] : v.filter(x => x !== s))} /> {s}
-                </label>
-              ))}
-            </div>
-            <div className="or">and/or upload</div>
-            <label className="filepick">
-              <input type="file" className="visually-hidden" multiple onChange={onInputFiles} aria-label="Upload input files" />
-              <span className="filepick-btn">Choose files…</span>
-              <span className={`filepick-name ${inputFiles.length ? '' : 'muted'}`}>{inputFiles.length ? inputFiles.map(f => f.name).join(', ') : 'No files chosen'}</span>
-            </label>
-            <span className="muted small">text · max {MAX_INPUT_BYTES.toLocaleString('en-US')} bytes each</span>
-            {inputError && <div className="error inline" role="alert">{inputError}</div>}
-          </li>
-          <li className="step">
-            <div className="step-head"><span className="step-num" aria-hidden="true">3</span><h3>Run</h3></div>
-            <label className="check">
-              <input type="checkbox" checked={useEdge} onChange={e => setUseEdge(e.target.checked)} />
-              add Gemini-generated edge-case records
-            </label>
-            {health?.access_code_required && (
-              <input type="password" placeholder="access code for live runs" value={accessCode} aria-label="Access code for live runs"
-                onChange={e => setAccessCode(e.target.value)} />
-            )}
-            <button className="primary big" onClick={start} disabled={running || !!cobolError || !!inputError}>
-              {running ? <><span className="spinner light" /> Running…</> : 'Translate & verify'}</button>
-          </li>
-        </ol>
-        {formError && <div className="error" role="alert">{formError}</div>}
-      </section>
-
-      {!liveNeedsCode && savedCard}
-
-      {poll.state === 'reconnecting' && (
-        <div className="card warn" role="status"><span className="spinner" /> Reconnecting… (attempt {poll.failures} of {MAX_POLL_FAILURES}: {poll.error})</div>
-      )}
-      {poll.state === 'lost' && (
-        <div className="card error row" role="alert">
-          <span>Lost contact with the job after {MAX_POLL_FAILURES + 1} failed requests: {poll.error}</span>
-          <button onClick={() => { setPoll({ state: 'reconnecting', failures: 0, error: '' }); setPollNonce(n => n + 1) }} aria-label="Retry contacting the job">Retry</button>
-        </div>
-      )}
-
-      {!job && !loading && poll.state !== 'lost' && (
-        <section className="card empty">
-          <div className="empty-icon" aria-hidden="true">⇄</div>
-          <h2>Nothing open yet</h2>
-          <p className="muted">Pick a module and run it, or open a saved run{savedRuns.length ? (liveNeedsCode ? ' above' : ' below the run form') : ''}.</p>
-        </section>
-      )}
-      {loading && (
-        <section className="card skeleton" aria-busy="true" aria-label="Loading run">
-          <div className="sk sk-title" /><div className="sk-row"><div className="sk sk-kpi" /><div className="sk sk-kpi" /><div className="sk sk-kpi" /><div className="sk sk-kpi" /></div>
-          <div className="sk sk-block" />
-        </section>
-      )}
-
-      {(waitingOnGemini || failEvents.length > 0 || gem.failed.length > 0 || gem.nFallbacks > 0 || gem.retries > 0) && (
-        <section className={`card gemstate ${failEvents.length || gem.fallbacks.length || gem.nFallbacks ? 'warn' : ''}`} role="status">
-          {waitingOnGemini && <div><span className="spinner" /> Waiting on Gemini ({lastEvent.stage}). Retries and model fallbacks are listed here when the run finishes.</div>}
-          {gem.fallbacks.map((f, i) => (
-            <div key={i}><b>Gemini fell back</b> during {f.stage}: {f.from} failed{f.status ? ` (HTTP ${f.status})` : ''}, continued on <b>{f.to}</b>.</div>
-          ))}
-          {gem.nFallbacks > 0 && gem.fallbacks.length === 0 && <div><b>Gemini fell back</b> to another model {gem.nFallbacks} time(s).</div>}
-          {gem.retries > 0 && <div><b>Gemini retried</b> {gem.retries} transient error(s) before succeeding or falling back.</div>}
-          {gem.failed.length > 0 && (
-            <details><summary>{gem.failed.length} failed Gemini call(s)</summary>
-              <ul>{gem.failed.map((e, i) => <li key={i}>{e.stage} · {e.model || 'model not recorded'} · try {e.attempt} · {e.status ? `HTTP ${e.status}` : 'no status'}{e.error ? ` · ${e.error}` : ''}</li>)}</ul>
-            </details>
-          )}
-          {failEvents.map((e, i) => <div key={i}><b>{e.stage}</b>: {e.message}</div>)}
-        </section>
-      )}
-
-      {job && (
-        <section className="card">
-          <div className="card-head">
-            <h2>Progress {running && <><span className="spinner" aria-hidden="true" /><span className="visually-hidden">running</span></>}</h2>
-            {result?.saved_run && <span className="pill saved">
-              {fmtRunTime(result.saved_run.run_time) ? `Saved run from ${fmtRunTime(result.saved_run.run_time)}` : 'Committed saved run'} · timings are from that run</span>}
-          </div>
-          <ol className="events">
-            {job.events.map((e, i) => <li key={i}><code>{e.t}s</code> <b>{e.stage}</b> {e.message}</li>)}
-          </ol>
-        </section>
-      )}
-
-      {result?.error && (
-        <section className="card error">
-          <h2>Run failed at stage “{result.error.stage}”</h2>
-          <p>{result.error.message}</p>
-          {result.error.kind === 'gemini' && <p className="muted">Gemini/API failure after bounded retries. No result was invented; any attempts below are what actually ran.</p>}
-        </section>
-      )}
-      {result?.warnings?.length > 0 && (
-        <section className="card warn">{result.warnings.map((w, i) => <div key={i}>⚠ {w}</div>)}</section>
-      )}
-
-      {attempt && (
-        <>
-          <section className="kpis" aria-label="Run summary">
-            <Stat label="status" value={result.status === 'parity' ? 'parity on tested inputs' : result.status} tone={result.status === 'parity' ? 'good' : 'bad'} />
-            <Stat label="parity" value={`${attempt.parity_pct}%`} sub={`${attempt.identical} / ${attempt.total} identical records`} tone={attempt.parity_pct < 100 ? 'bad' : 'good'}
-              bar={attempt.parity_pct} />
-            <Stat label="attempts" value={result.attempts.length} sub={`showing #${attempt.n}`} />
-            <Stat label="time to parity" value={result.time_to_parity_s != null ? `${result.time_to_parity_s}s` : 'not reached'} tone={result.time_to_parity_s == null ? 'bad' : ''} />
-            <Stat label="tokens in / out" value={`${fmtNum(result.usage.input_tokens)} / ${fmtNum(result.usage.output_tokens)}`} />
-            <Stat label="est. cost" value={`$${result.usage.est_cost_usd}`} />
-            <Stat label="models used" value={(result.usage.models_used || [result.model]).join(' + ')} tone={(result.usage.fallbacks || 0) > 0 ? 'bad' : ''}
-              sub={(result.usage.fallbacks || 0) > 0 ? `fallback used ${result.usage.fallbacks}×` : null} />
-          </section>
-
-          <section className="sidebyside">
-            <CodePane title="COBOL (original)" hint="click a line" code={result.cobol_source} highlight={cobolHighlight}
-              onLineClick={pickCobolLine} label={cobolLabel} />
-            <CodePane title={`Python (attempt #${attempt.n})`} hint="click a line" code={result.code}
-              highlight={pyHighlight} onLineClick={pickPythonLine} label={pyLabel} />
-          </section>
-          {linkNote && <p className="muted linknote" role="status">{linkNote}</p>}
-
-          <section className="card">
-            <div className="card-head"><h2>Functions</h2><span className="muted">Select a function to review its evidence.</span></div>
-            <div className="fnlist">
-              {result.functions.map(f => (
-                <button key={f.name} className={`fn ${f.status} ${selected === f.name ? 'sel' : ''}`} onClick={() => selectFn(f.name)}
-                  aria-pressed={selected === f.name}>
-                  <span className="dot" aria-hidden="true" />{f.name} <span className={`tag ${f.status}`}>{f.status}</span>
-                  {f.needs_review && <span className="tag review">needs review</span>}
-                  {decisions[f.name] && <span className={`tag decided ${decisions[f.name].decision}`}>{decisions[f.name].decision}</span>}
+          <main className="main">
+            <div className="runbar">
+              <div className="runbar-l">
+                <span className="conv" aria-label="COBOL to Python 3"><span className="lang-chip cobol">COBOL</span><span className="conv-arrow" aria-hidden="true">→</span><span className="lang-chip python">Python 3</span></span>
+                <span className="runctx">
+                  <b>{runLabel}</b>
+                  {runMeta?.kind === 'saved' && <span className="dim">{savedWhen ? `ran ${savedWhen}` : 'run time not recorded'} · stored result, no Gemini call</span>}
+                  {!runMeta && <span className="dim">{cobolFile ? cobolFile.name : cobolSample} · {plural(inputSamples.length + inputFiles.length, 'input file')}{useEdge ? ' + Gemini edge cases' : ''}</span>}
+                </span>
+              </div>
+              <div className="runbar-r">
+                {busy && <span className="runstate"><span className="spin" aria-hidden="true" />{runMeta?.kind === 'saved' ? 'Opening saved run…' : currentStage ? `Running · ${currentStage.stage}` : 'Starting…'}</span>}
+                {liveNeedsCode && (
+                  <input type="password" className="tb-input" placeholder="Access code" value={accessCode} aria-label="Access code for live runs"
+                    onChange={e => setAccessCode(e.target.value)} />
+                )}
+                {runMeta && !busy && <button className="btn" onClick={closeRun} title="Close the open run and return to the next-run setup">Close run</button>}
+                <button className="btn primary" onClick={start} disabled={busy || !!cobolError || (!inputSamples.length && !inputFiles.length)}
+                  title="Translate with Gemini, then run COBOL and Python on the test inputs and compare (Ctrl+Enter)">
+                  {running && runMeta?.kind === 'live' ? 'Running…' : 'Translate & Verify'}
                 </button>
-              ))}
+              </div>
             </div>
-            {fn ? <Evidence fn={fn} code={result.code} decision={decisions[fn.name]} onDecide={decide} jobId={jobId} api={api} accessCode={accessCode} />
-              : <p className="muted empty-inline">Select a function above, or click a line in either code pane, to see its evidence and linked lines.</p>}
-          </section>
 
-          <ExportBar result={result} decisions={decisions} api={api} />
+            {formError && <div className="msg bad banner" role="alert">{formError}</div>}
+            {poll.state === 'reconnecting' && <div className="msg warn banner" role="status"><span className="spin" aria-hidden="true" /> Reconnecting… (attempt {poll.failures} of {MAX_POLL_FAILURES}: {poll.error})</div>}
+            {poll.state === 'lost' && (
+              <div className="msg bad banner" role="alert">
+                Lost contact with the job after {MAX_POLL_FAILURES + 1} failed requests: {poll.error}
+                <button className="btn small" onClick={() => { setPoll({ state: 'reconnecting', failures: 0, error: '' }); setPollNonce(n => n + 1) }} aria-label="Retry contacting the job">Retry</button>
+              </div>
+            )}
 
-          <section className="card">
-            <h2 className="visually-hidden">Details</h2>
-            <div className="tabs" role="tablist" aria-label="Run details" onKeyDown={onTabKey}>
-              {TABS.map(t => (
-                <button key={t} id={`tab-${tabId(t)}`} role="tab" aria-selected={tab === t} aria-controls={`panel-${tabId(t)}`}
-                  tabIndex={tab === t ? 0 : -1} className={tab === t ? 'sel' : ''} onClick={() => setTab(t)}>{t}</button>
-              ))}
+            <Pipeline pipe={pipe} selectedAttempt={shownN} onPickAttempt={result?.attempts?.length ? showAttemptCode : null}
+              maxRepairs={health?.max_repair_attempts} />
+
+            <div className="editors">
+              <CodeEditor side="left" ariaLabel="Source COBOL" tabs={leftTabs} activeTab={onLeft ? 'preview' : 'cobol'} onTab={setLeftTab}
+                toolbar={sourceToolbar} info={leftInfo} code={leftCode} lang={onLeft ? 'data' : 'cobol'}
+                highlight={onLeft ? [] : cobolHighlight} fnMarks={onLeft || !runSource ? {} : cobolFnMarks}
+                onLineClick={!onLeft && result?.functions?.length ? pickLine('cobol_lines', 'COBOL') : undefined}
+                empty={<div className="empty-state"><span className="spin" aria-hidden="true" /><span>Loading…</span></div>} />
+              <CodeEditor side="right" ariaLabel="Translated Python" tabs={pyTabs} activeTab="py"
+                toolbar={pyToolbar} info={pyInfo} code={shownCode ?? null} lang="python"
+                highlight={pyHighlight} marks={pyMarks} fnMarks={pyFnMarks}
+                onLineClick={shownIsSelected && result?.functions?.length ? pickLine('python_lines', 'Python') : undefined}
+                empty={pyEmpty} />
             </div>
-            <div role="tabpanel" id={`panel-${tabId(tab)}`} aria-labelledby={`tab-${tabId(tab)}`} tabIndex={0} className="tabpanel">
-              {tab === 'records' && <Records attempts={result.attempts} selected={result.selected_attempt} layout={result.output_layout} />}
-              {tab === 'attempts' && <Attempts attempts={result.attempts} selected={result.selected_attempt} />}
-              {tab === 'rules' && <Rules rules={result.rules} />}
-              {tab === 'edge cases' && <EdgeCases cases={result.edge_cases} />}
-              {tab === 'evaluation' && <Evaluation api={api} />}
-            </div>
-          </section>
-        </>
+
+            <div className="splitter" role="separator" aria-orientation="horizontal" aria-label="Resize results panel" tabIndex={0}
+              onPointerDown={onSplitDown} onKeyDown={onSplitKey} />
+
+            <section className="panel" style={{ '--panel-h': `${panelH}px` }} aria-label="Verification results">
+              <div className="panel-tabs" role="tablist" aria-label="Verification results" onKeyDown={onTabKey}>
+                {TABS.map(t => (
+                  <button key={t.id} id={`ptab-${t.id}`} role="tab" aria-selected={tab === t.id} aria-controls="ppanel" tabIndex={tab === t.id ? 0 : -1}
+                    className={tab === t.id && !(t.needsResult && !result) ? 'on' : ''} onClick={() => setTab(t.id)} disabled={t.needsResult && !result}>
+                    {t.label}{t.count != null && <span className={`tcount ${t.tone || ''}`}>{t.count}</span>}
+                  </button>
+                ))}
+                <span className="spacer" />
+                {attempt && (
+                  <span className={`panel-verdict ${result.status === 'parity' ? 'pass' : 'partial'}`}>
+                    <SplitBar identical={attempt.identical} total={attempt.total} />
+                    {attempt.identical}/{attempt.total} identical · {attempt.parity_pct}%
+                  </span>
+                )}
+              </div>
+              <div id="ppanel" role="tabpanel" aria-labelledby={`ptab-${tab}`} className="panel-body" tabIndex={0}>{panelBody()}</div>
+            </section>
+          </main>
+        </div>
       )}
-    </div>
-  )
-}
 
-function Stat({ label, value, sub, tone, bar }) {
-  return (
-    <div className={`stat ${tone || ''}`}>
-      <div className="stat-label">{label}</div>
-      <div className="v">{value}</div>
-      {bar != null && <div className="bar" role="img" aria-label={`${bar}% parity`}><span style={{ width: `${bar}%` }} className={bar === 100 ? 'full' : ''} /></div>}
-      {sub && <div className="stat-sub">{sub}</div>}
+      <StatusBar
+        left={<>
+          <span className={`sb-state ${result?.status || ''}`}>{busy ? (runMeta?.kind === 'saved' ? 'Opening saved run' : 'Job running') : result ? (result.status === 'parity' ? 'Parity on tested inputs' : result.status === 'partial' ? 'Partial parity' : 'Run failed') : 'Idle'}</span>
+          {models && <span>{models}</span>}
+          {result?.wall_time_s != null && <span>wall time {Math.round(result.wall_time_s)}s</span>}
+          {result?.inputs && <span>inputs: {result.inputs.join(', ')}</span>}
+        </>}
+        right="Generated code is a proposal. Parity holds only for the tested inputs." />
     </div>
   )
 }
