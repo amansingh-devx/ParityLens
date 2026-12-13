@@ -59,13 +59,14 @@ All Gemini calls use **`GEMINI_MODEL`** (default `gemini-3.6-flash`). If it is o
 
 | Step | Gemini? | What happens |
 |---|---|---|
-| 1. Validate | no | Rejects empty, oversized, binary or non-COBOL uploads; compiles with `cobc` before any token is spent |
+| 1. Validate | no | Rejects empty, oversized, binary or non-COBOL uploads, and programs that `CALL` other programs, use `COPY`/`REPLACE`, `EXEC SQL/CICS` or compiler directives (they would reach outside the run); compiles with `cobc` before any token is spent |
+| 1b. Reference run | no | Runs the COBOL on your inputs **before any Gemini call**. The input is given the ways batch programs expect it: through the `ASSIGN` names (`DD_name` env), under the program's default file name (e.g. `VALUE "accounts.dat"`), and as argument 1 (output path as argument 2) if the program reads `ARGUMENT-VALUE`. If it writes no records, the run fails in seconds with the program's own console message instead of comparing 0/0 records |
 | 2. Understand | **yes** (`GEMINI_MODEL`) | Business rules as JSON, each citing COBOL line numbers |
 | 3. Translate | **yes** (`GEMINI_MODEL`) | Python using `Decimal` + explicit `ROUND_HALF_UP`/`ROUND_DOWN`; JSON with code and a function → COBOL lines / output fields map |
-| 4. Edge cases | **yes** (`GEMINI_MODEL`) | Extra records targeting rounding, sign, overflow, dates and bad records. COBOL is the oracle, so no expected values come from the model |
-| 5. Run | no | COBOL binary and Python in a temp dir with a timeout, rlimits and a stripped env |
-| 6. Compare | no | Byte-for-byte per record; differing fields → implicated functions |
-| 7. Repair | **yes** (`GEMINI_MODEL`) | Failing records + diff sent back; **at most 3 repairs** (`MAX_REPAIR_ATTEMPTS`). Every attempt is stored with its code, diff and parity |
+| 4. Edge cases | **yes** (`GEMINI_MODEL`) | Runs **in parallel with Translate**. Extra records targeting rounding, sign, overflow, dates and bad records. COBOL is the oracle, so no expected values come from the model |
+| 5. Run | no | COBOL binary and Python in a temp dir with a timeout, CPU/memory/file-size rlimits, a stripped env and their own process group. Python runs under an audit-hook guard (`sandbox_guard.py`): no network, subprocesses, ctypes or files outside the temp dir |
+| 6. Compare | no | Byte-for-byte per record. Field columns are read from the program's own output records (the 01 levels it `WRITE`s, sized from their PICs), so differing fields are named for any program, not only the sample |
+| 7. Repair | **yes** (`GEMINI_MODEL`) | Failing records + diff sent back; **at most 3 repairs** (`MAX_REPAIR_ATTEMPTS`). Each repair starts from the best attempt so far, so a regression is not built on. Every attempt is stored with its code, diff and parity |
 | 8. Retries + fallback | n/a | Transient errors (5xx, timeouts) are retried on the same model with exponential backoff, at most `GEMINI_MAX_RETRIES` times. Quota exhaustion (429), an unavailable model (404) or persistent 5xx moves to the next model in `GEMINI_FALLBACK_MODELS`, and the failed model is skipped for a cooldown. An invalid key or bad request (400/401/403) fails at once, since no other model would help. When every model fails, the run ends in a clear `failed` state listing each model's error |
 | 9. Risk flags | no | A function is flagged "needs human review" if it is implicated in a diff, handles money, rounding, dates or errors, or has no attributed check (unverified) |
 
@@ -109,20 +110,23 @@ Free Render instances sleep when idle; the first request after that is slow.
 - **Parity only on tested inputs.** Untested paths can still differ.
 - **Positional comparison.** Output record *N* is compared with output record *N*. One missing or extra record shifts everything after it, which is reported honestly but makes the diff noisy.
 - **Function attribution is model-declared.** Which output fields a function affects comes from Gemini's mapping, not from tracing.
-- **Runner isolation is basic.** A temp dir, timeout, CPU/file-size rlimits, a stripped environment and a non-root user in Docker. Generated code still runs with network access inside the container. Do not treat this as a hardened sandbox.
+- **Runner isolation is layered, not a hardened sandbox.** Temp dir, timeout with process-group kill, CPU/memory/file-size rlimits, a stripped environment, a non-root user in Docker, and an audit-hook guard on the Python side. Audit hooks are defence in depth; a determined attacker with the access code could look for a bypass. For untrusted users, run each job in a separate container (gVisor / Cloud Run jobs) with no network.
+- **One input file, one report file.** Programs that read several input files or write several reports get the test input on every INPUT file and are compared on the first report only.
 - **GnuCOBOL version matters.** Reference output comes from GnuCOBOL 3.2; other versions (e.g. 3.1) differ on over-long records.
 - **The Docker image was not built locally** (no Docker on the development machine). Its first real build is on Render.
 
 ## Security
 - `GEMINI_API_KEY` is read from `.env` by the backend only. `.env` is git- and docker-ignored, no endpoint returns the key, and translated code runs with an environment that does not contain it.
+- Live runs, re-verify and anything that executes code need `ACCESS_CODE`. Wrong codes are rate limited (10 per client and 100 overall per 10 minutes), at most `MAX_RUNNING_JOBS` (2) live runs run at once, uploads are read only up to their size limit, and responses carry CSP / nosniff / frame-deny headers.
+- **A Gemini key was committed in early history** (since removed from the tree). Rotating it in Google AI Studio is the fix; rewriting history alone does not revoke it.
 - **Only the synthetic sample is sent to Gemini.** Do not upload confidential or proprietary code unless your Gemini terms (e.g. an enterprise / Vertex AI agreement) allow it.
 
 ## Layout
 ```
 samples/        INTCALC.cbl, normal.dat, edge_cases.dat, make_samples.py, fixtures/, LICENSE
-backend/app/    config, runner, diff, gemini_client, prompts, pipeline, main (FastAPI)
+backend/app/    config, runner, sandbox_guard, cobol_io, diff, gemini_client, prompts, pipeline, main (FastAPI)
 backend/scripts parity_check.py (stage 1), run_pipeline.py (CLI)
-backend/tests/  stub-client control-flow tests
+backend/tests/  stub-client control-flow tests; harness tests (need cobc, no key)
 eval/           baseline.py, evaluate.py, results.csv (created by runs)
 frontend/       React + Vite UI
 ```

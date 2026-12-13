@@ -47,12 +47,14 @@ export function geminiIssues(result) {
 }
 
 // Fixed stages of backend/app/pipeline.py, in order. Verification attempts are added from events.
+// The COBOL reference run comes first (fail fast, no tokens spent); edge cases run in parallel
+// with translation, so they come before it here and report their own finish event.
 export const STAGES = [
   { id: 'compile', label: 'Compile', detail: 'GnuCOBOL cobc' },
-  { id: 'understand', label: 'Understand', detail: 'Gemini: business rules' },
-  { id: 'translate', label: 'Translate', detail: 'Gemini: COBOL → Python' },
-  { id: 'edge_cases', label: 'Edge cases', detail: 'Gemini: test records' },
   { id: 'run', label: 'Run COBOL', detail: 'reference outputs' },
+  { id: 'understand', label: 'Understand', detail: 'Gemini: business rules' },
+  { id: 'edge_cases', label: 'Edge cases', detail: 'Gemini: test records (parallel)' },
+  { id: 'translate', label: 'Translate', detail: 'Gemini: COBOL → Python' },
 ]
 
 const ATTEMPT_DONE = /^Attempt (\d+): (\d+)\/(\d+) identical \(([\d.]+)%\)/
@@ -63,7 +65,8 @@ const ATTEMPT_START = /^Attempt (\d+): running/
 export function pipelineFromJob(job) {
   const events = job?.events || []
   const running = !!job && job.state !== 'done'
-  const last = events[events.length - 1]
+  // the parallel edge-case "ready" event does not end the stage that is still running
+  const lastMain = [...events].reverse().find(e => !(e.stage === 'edge_cases' && /^ready:/.test(e.message)))
   const failedStage = job?.result?.error?.stage
   const stageEvents = id => events.filter(e => e.stage === id)
   const nextT = idx => events.slice(idx + 1).find(Boolean)?.t
@@ -74,13 +77,18 @@ export function pipelineFromJob(job) {
       const laterReached = events.some(e => STAGES.findIndex(x => x.id === e.stage) > STAGES.findIndex(x => x.id === s.id) || e.stage === 'verify')
       return { ...s, state: laterReached ? 'skipped' : job?.state === 'done' && job.result?.error ? 'not-run' : 'pending' }
     }
-    const first = events.indexOf(evs[0]), lastIdx = events.indexOf(evs[evs.length - 1])
+    const first = events.indexOf(evs[0])
     const skipped = evs.some(e => /^skipped:/.test(e.message))
     const failed = evs.some(e => /^FAILED:/.test(e.message)) || (failedStage === s.id && !running)
-    const isCurrent = running && last && last.stage === s.id
-    const end = nextT(lastIdx)
+    const finish = evs.find(e => /^ready:/.test(e.message))
+    const isCurrent = running && lastMain && (lastMain.stage === s.id || (s.id === 'edge_cases' && !finish && !skipped && lastMain.stage === 'translate'))
+    // Time spent in this stage = the gaps after each of its events (a stage can recur, e.g. the
+    // COBOL run on edge cases). A parallel stage that reports its own finish uses that instead.
+    let dur = null
+    if (finish) dur = finish.t - evs[0].t
+    else evs.forEach(e => { const n = nextT(events.indexOf(e)); if (n != null) dur = (dur || 0) + (n - e.t) })
     return {
-      ...s, t: evs[0].t, dur: end != null ? end - evs[0].t : null,
+      ...s, t: evs[0].t, dur,
       state: failed ? 'failed' : skipped ? 'skipped' : isCurrent ? 'running' : 'done',
       note: skipped ? evs.find(e => /^skipped:/.test(e.message)).message.replace(/^skipped:\s*/, '') : null,
       first,

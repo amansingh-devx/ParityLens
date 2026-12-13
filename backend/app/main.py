@@ -7,19 +7,51 @@ import json
 import re
 import shutil
 import threading
+import time
 import uuid
+from collections import deque
 from datetime import datetime, timezone
 from pathlib import Path
 
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from . import config, diff, pipeline, runner
 
-app = FastAPI(title="ParityLens")
+app = FastAPI(title="ParityLens", docs_url=None, redoc_url=None, openapi_url=None)
 JOBS: dict[str, dict] = {}
+JOBS_LOCK = threading.Lock()
+MAX_JOBS_KEPT = int(os.getenv("MAX_JOBS_KEPT", "100"))        # finished jobs kept in memory
+MAX_RUNNING_JOBS = int(os.getenv("MAX_RUNNING_JOBS", "2"))     # live runs at once (Gemini cost, CPU)
+MAX_INPUT_FILES = int(os.getenv("MAX_INPUT_FILES", "10"))
+MAX_CODE_BYTES = int(os.getenv("MAX_CODE_BYTES", "300000"))    # edited code sent to verify/export
+AUTH_FAIL_LIMIT = int(os.getenv("AUTH_FAIL_LIMIT", "10"))      # wrong access codes per client per window
+AUTH_FAIL_GLOBAL = int(os.getenv("AUTH_FAIL_GLOBAL", "100"))   # across all clients per window
+AUTH_WINDOW_S = 600
+_auth_fails: dict[str, deque] = {}
+_auth_lock = threading.Lock()
+
+SECURITY_HEADERS = {
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+    "Referrer-Policy": "no-referrer",
+    "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
+    "Content-Security-Policy": ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+                                "img-src 'self' data:; font-src 'self' data:; connect-src 'self'; "
+                                "object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"),
+}
+
+
+@app.middleware("http")
+async def security_headers(request: Request, call_next):
+    resp = await call_next(request)
+    for k, v in SECURITY_HEADERS.items():
+        resp.headers.setdefault(k, v)
+    if request.url.path.startswith("/api/"):
+        resp.headers.setdefault("Cache-Control", "no-store")
+    return resp
 
 
 @app.get("/api/health")
@@ -44,9 +76,48 @@ def sample(name: str):
     return p.read_text()
 
 
-def _check_access(code: str):
-    if config.ACCESS_CODE and not hmac.compare_digest(code.encode(), config.ACCESS_CODE.encode()):
-        raise HTTPException(403, "Live runs need a valid access code. Saved runs are open to everyone.")
+def _client_key(request: Request | None) -> str:
+    if request is None:
+        return "local"
+    # Render and most hosts put the caller first in X-Forwarded-For. It can be spoofed, which is
+    # why a global failure budget backs up the per-client one.
+    fwd = request.headers.get("x-forwarded-for", "").split(",")[0].strip()
+    return fwd or (request.client.host if request.client else "unknown")
+
+
+def _check_access(code: str, request: Request | None = None):
+    """Access code for anything that spends Gemini credit or executes code, with a brute-force limit."""
+    if not config.ACCESS_CODE:
+        return
+    key, now = _client_key(request), time.monotonic()
+    with _auth_lock:
+        for q in list(_auth_fails.values()):
+            while q and now - q[0] > AUTH_WINDOW_S:
+                q.popleft()
+        total = sum(len(q) for q in _auth_fails.values())
+        mine = _auth_fails.setdefault(key, deque())
+        if len(mine) >= AUTH_FAIL_LIMIT or total >= AUTH_FAIL_GLOBAL:
+            raise HTTPException(429, "Too many wrong access codes. Try again in a few minutes.")
+        if hmac.compare_digest((code or "").encode(), config.ACCESS_CODE.encode()):
+            return
+        mine.append(now)
+    raise HTTPException(403, "Live runs need a valid access code. Saved runs are open to everyone.")
+
+
+async def _read_limited(f: UploadFile, limit: int, kind: str) -> bytes:
+    """Read at most limit+1 bytes, so an oversized upload is rejected without loading it whole."""
+    data = await f.read(limit + 1)
+    if len(data) > limit:
+        raise pipeline.InputError(f"{kind} '{f.filename}' is larger than the {limit:,}-byte limit.")
+    return data
+
+
+def _store_job(job: dict):
+    with JOBS_LOCK:
+        JOBS[job["id"]] = job
+        done = [k for k, j in JOBS.items() if j["state"] == "done"]
+        for k in done[:max(0, len(JOBS) - MAX_JOBS_KEPT)]:
+            JOBS.pop(k, None)
 
 
 def _read_sample(name: str) -> bytes:
@@ -57,13 +128,20 @@ def _read_sample(name: str) -> bytes:
 
 
 @app.post("/api/jobs")
-async def create_job(cobol_file: UploadFile | None = File(None), cobol_sample: str = Form(""),
+async def create_job(request: Request, cobol_file: UploadFile | None = File(None), cobol_sample: str = Form(""),
                      input_files: list[UploadFile] = File(default=[]), input_samples: str = Form(""),
                      use_edge_cases: bool = Form(True), access_code: str = Form("")):
-    _check_access(access_code)
+    _check_access(access_code, request)
+    with JOBS_LOCK:
+        running = sum(1 for j in JOBS.values() if j["state"] == "running")
+    if running >= MAX_RUNNING_JOBS:
+        raise HTTPException(429, f"{running} live run(s) are already in progress. Try again when one finishes.")
     try:
+        if len(input_files) > MAX_INPUT_FILES:
+            raise pipeline.InputError(f"At most {MAX_INPUT_FILES} input files per run.")
         if cobol_file is not None and cobol_file.filename:
-            cobol_name, cobol_bytes = cobol_file.filename, await cobol_file.read()
+            cobol_name = cobol_file.filename
+            cobol_bytes = await _read_limited(cobol_file, config.MAX_COBOL_BYTES, "COBOL module")
         elif cobol_sample:
             cobol_name, cobol_bytes = cobol_sample, _read_sample(cobol_sample)
         else:
@@ -73,7 +151,8 @@ async def create_job(cobol_file: UploadFile | None = File(None), cobol_sample: s
         inputs = {}
         for f in input_files:
             if f.filename:
-                inputs[Path(f.filename).name] = pipeline.validate_input(f.filename, await f.read())
+                inputs[Path(f.filename).name] = pipeline.validate_input(
+                    f.filename, await _read_limited(f, config.MAX_INPUT_BYTES, "Input file"))
         for name in filter(None, (s.strip() for s in input_samples.split(","))):
             inputs[Path(name).name] = pipeline.validate_input(name, _read_sample(name))
         if not inputs:
@@ -88,7 +167,7 @@ async def create_job(cobol_file: UploadFile | None = File(None), cobol_sample: s
     job = {"id": job_id, "state": "running", "events": [], "result": None}
     pipe = pipeline.Pipeline(cobol, inputs, on_event=job["events"].append, use_edge_cases=use_edge_cases)
     job["pipeline"] = pipe
-    JOBS[job_id] = job
+    _store_job(job)
 
     def work():
         try:
@@ -172,11 +251,12 @@ def open_run(run_id: str):
     if not path:
         raise HTTPException(404, "Unknown saved run")
     result = json.loads(path.read_text())
-    result.setdefault("output_layout", diff.output_layout())  # older saved runs predate this field
+    if "output_layout" not in result:  # older saved runs predate this field
+        result["output_layout"] = diff.layout_for(result.get("cobol_source") or "") if result.get("cobol_source") else diff.output_layout()
     result["saved_run"] = {"id": run_id, "saved_at": datetime.fromtimestamp(path.stat().st_mtime).strftime("%Y-%m-%d %H:%M"),
                            "run_time": _run_time(run_id, result)}
     job_id = uuid.uuid4().hex[:12]
-    JOBS[job_id] = {"id": job_id, "state": "done", "events": result.get("events", []), "result": result, "pipeline": None}
+    _store_job({"id": job_id, "state": "done", "events": result.get("events", []), "result": result, "pipeline": None})
     return {"job_id": job_id}
 
 
@@ -190,14 +270,14 @@ def eval_results():
 
 
 class VerifyBody(BaseModel):
-    code: str
-    access_code: str = ""
+    code: str = Field(max_length=MAX_CODE_BYTES)
+    access_code: str = Field("", max_length=200)
 
 
 @app.post("/api/jobs/{job_id}/verify")
-def verify(job_id: str, body: VerifyBody):
+def verify(job_id: str, body: VerifyBody, request: Request):
     """Re-run edited code on the same inputs against the stored COBOL reference output."""
-    _check_access(body.access_code)
+    _check_access(body.access_code, request)
     job = JOBS.get(job_id)
     if not job or job["state"] != "done" or not (job["result"] or {}).get("attempts"):
         raise HTTPException(400, "Job has no completed run to verify against.")
@@ -212,15 +292,15 @@ def verify(job_id: str, body: VerifyBody):
 
 
 class Decision(BaseModel):
-    name: str
-    decision: str  # accept | reject | edit
-    code: str | None = None  # replacement source for this function when decision == "edit"
+    name: str = Field(max_length=200)
+    decision: str = Field(pattern="^(accept|reject|edit)$")
+    code: str | None = Field(None, max_length=MAX_CODE_BYTES)  # replacement source when decision == "edit"
     flagged: bool = False
 
 
 class ExportBody(BaseModel):
-    code: str
-    decisions: list[Decision]
+    code: str = Field(max_length=MAX_CODE_BYTES)
+    decisions: list[Decision] = Field(max_length=500)
     confirm_flagged: bool = False
 
 
@@ -246,9 +326,10 @@ def export(body: ExportBody):
         if d and d.decision == "edit" and d.code:
             lines[start:end] = d.code.rstrip("\n").splitlines()
             continue
-        sig = lines[node.lineno - 1]
+        # keep the whole signature, which may span several lines (body starts after it)
+        sig = lines[node.lineno - 1:node.body[0].lineno - 1] or [f"def {node.name}(*args, **kwargs):"]
         reason = "rejected in review" if d and d.decision == "reject" else "not accepted in review"
-        lines[start:end] = [sig, f'    raise NotImplementedError("{node.name}: {reason}")']
+        lines[start:end] = sig + [f'    raise NotImplementedError("{node.name}: {reason}")']
     accepted = [d.name for d in body.decisions if d.decision == "accept"]
     edited = [d.name for d in body.decisions if d.decision == "edit"]
     header = ["# Exported by ParityLens. GENERATED CODE IS A PROPOSAL, NOT CERTIFIED EQUIVALENT.",

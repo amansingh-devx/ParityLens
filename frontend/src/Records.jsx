@@ -2,8 +2,25 @@ import React, { useEffect, useMemo, useState } from 'react'
 
 // Field spans of one output line, using the layout the backend compares with (diff.output_layout).
 // Detail lines have fixed columns; trailer fields are located with the backend's regex.
+// Same rule as backend diff.pick_record: the record whose literal labels all match, most matched first.
+function pickRecord(line, records) {
+  let best = null, bestScore = -1
+  for (const rec of records) {
+    const lits = rec.literals || []
+    if (lits.every(l => line.slice(l.start, l.start + l.text.length).trimEnd() === l.text.trimEnd())) {
+      const score = lits.reduce((n, l) => n + l.text.trim().length, 0)
+      if (score > bestScore) { best = rec; bestScore = score }
+    }
+  }
+  return best
+}
+
 export function fieldSpans(line, layout) {
   if (line == null || !layout) return []
+  if (layout.kind === 'records') {
+    const rec = pickRecord(line, layout.records || [])
+    return rec ? rec.fields.map(f => ({ name: f.name, start: f.start, end: f.end, value: line.slice(f.start, f.end) })) : []
+  }
   const t = layout.trailer
   if (t && line.startsWith(t.prefix)) {
     return [...line.matchAll(new RegExp(t.pattern, 'g'))].map(m => ({

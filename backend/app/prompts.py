@@ -30,7 +30,8 @@ COBOL:
 {numbered(cobol)}"""
 
 
-def translate(cobol: str, rules: list) -> str:
+def translate(cobol: str, rules: list, fields: list[str] | None = None) -> str:
+    fields = fields or OUTPUT_FIELDS
     return f"""Translate this COBOL batch program to Python with identical observable behaviour.
 Each COBOL line is prefixed with its line number (NNNN|).
 
@@ -49,7 +50,7 @@ Business rules already extracted (for reference):
 
 Return JSON: {{"code": "<full python program>",
   "functions": [{{"name": "<python function name>", "cobol_lines": [[start, end], ...],
-                  "output_fields": ["<subset of {OUTPUT_FIELDS}>"],
+                  "output_fields": ["<subset of {fields}>"],
                   "summary": "one sentence"}}]}}
 `output_fields` lists which output fields the function's logic determines (directly or not).
 
@@ -75,7 +76,8 @@ COBOL:
 {numbered(cobol)}"""
 
 
-def repair(cobol: str, code: str, failures: list[dict], stderr: str) -> str:
+def repair(cobol: str, code: str, failures: list[dict], stderr: str, fields: list[str] | None = None) -> str:
+    fields = fields or OUTPUT_FIELDS
     lines = []
     for f in failures:
         lines.append(f"- input file {f['input']}, output record #{f['index']}"
@@ -100,7 +102,7 @@ Current Python:
 ```
 
 Return JSON in the same shape as before: {{"code": "...", "functions": [{{"name", "cobol_lines",
-"output_fields", "summary"}}], "change_summary": "what you changed and why"}}
+"output_fields" (subset of {fields}), "summary"}}], "change_summary": "what you changed and why"}}
 
 COBOL:
 {numbered(cobol)}"""
