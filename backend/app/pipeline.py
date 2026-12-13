@@ -180,6 +180,33 @@ class Pipeline:
                                  f"timed_out={res.timed_out}: {res.stdout.strip()[-200:]}")
         return res
 
+    def _vet_edge_cases(self, exe, recs: list[dict]) -> list[dict]:
+        """Keep only Gemini records the original program handles to a normal end.
+
+        A record longer than the input FD makes GnuCOBOL return file status 06 and programs that
+        check status stop mid-file, so the reference would be cut short (seen live: READ ERROR,
+        STATUS 06, rc=12). Over-long records are dropped, then each record is run on its own and
+        dropped if the COBOL run does not end normally. Every drop is reported."""
+        width, kept, dropped = self.facts.input_width, [], []
+        for r in recs:
+            rec = r["record"].rstrip(" ")
+            if width and len(rec) > width:
+                dropped.append(f"{rec[:12]!r}… is {len(rec)} chars, longer than the {width}-char input record")
+                continue
+            p = self.run_dir / "edge_probe.dat"
+            p.write_text(rec + "\n")
+            res = runner.run_cobol(exe, p, facts=self.facts)
+            if not res.ok:
+                dropped.append(f"{rec[:12]!r}… stops the COBOL program (rc={res.returncode}: "
+                               f"{res.stdout.strip()[-80:]})")
+                continue
+            kept.append({**r, "record": rec})
+        if dropped:
+            self.warnings.append(f"Dropped {len(dropped)} of {len(recs)} Gemini edge-case record(s): "
+                                 + "; ".join(dropped[:5]))
+            self._event("edge_cases", f"Dropped {len(dropped)} record(s) the COBOL reference cannot run to a normal end")
+        return kept
+
     def _merge_usage(self, other: Usage):
         u = self.usage
         u.input_tokens += other.input_tokens
@@ -278,7 +305,8 @@ class Pipeline:
 
             def gen_edges():
                 try:
-                    ec = self.gemini.generate_json(prompts.edge_cases(self.cobol, sample), "edge_cases", edge["usage"])
+                    ec = self.gemini.generate_json(prompts.edge_cases(self.cobol, sample, self.facts.input_width),
+                                                   "edge_cases", edge["usage"])
                     recs = [r for r in (ec.get("records", []) if isinstance(ec, dict) else [])
                             if isinstance(r, dict) and isinstance(r.get("record"), str)]
                     edge["recs"] = [{**r, "record": r["record"].replace("\r", "").replace("\n", "")[:200]}
@@ -307,17 +335,25 @@ class Pipeline:
             self.warnings.append(f"Edge-case generation failed, continuing without it: {edge['error'].message}")
             self._event("edge_cases", "skipped: " + edge["error"].message)
         elif edge["recs"]:
-            p = self.run_dir / "gemini_edge_cases.dat"
-            p.write_text("\n".join(r["record"] for r in edge["recs"]) + "\n")
-            test_files[p.name] = p
-            result["edge_cases"] = edge["recs"]
-            self._event("run", f"Running COBOL on {len(edge['recs'])} Gemini edge-case record(s)")
-            cobol_out[p.name] = self._run_cobol(exe, p.name, p)
+            kept = self._vet_edge_cases(exe, edge["recs"])
+            result["edge_cases"] = kept
+            if kept:
+                p = self.run_dir / "gemini_edge_cases.dat"
+                p.write_text("\n".join(r["record"] for r in kept) + "\n")
+                self._event("run", f"Running COBOL on {len(kept)} Gemini edge-case record(s)")
+                res = self._run_cobol(exe, p.name, p)
+                if res.ok and res.lines:
+                    test_files[p.name] = p
+                    cobol_out[p.name] = res
+                else:  # never score against a reference that crashed or wrote nothing
+                    self.warnings.append("Gemini edge cases were not scored: the COBOL reference run on them "
+                                         f"ended rc={res.returncode}: {res.stdout.strip()[-200:]}")
+                    self._event("run", "skipped: COBOL did not finish cleanly on the edge-case file")
         result["cobol_outputs"] = {n: r.lines for n, r in cobol_out.items()}
 
         # evaluate + bounded repair loop. Each repair starts from the best attempt so far, so a
         # repair that makes things worse is not built on.
-        prev_code, kind, change, best_so_far = "", "translate", "", None
+        prev_code, kind, change, best_so_far, stale = "", "translate", "", None, 0
         for n in range(1, self.max_repairs + 2):
             self._event("verify", f"Attempt {n}: running Python and comparing records")
             ev = self._evaluate(code, test_files, cobol_out)
@@ -336,11 +372,15 @@ class Pipeline:
             result["attempts"].append(attempt)
             self._event("verify", f"Attempt {n}: {ev['identical']}/{ev['total']} identical ({ev['parity_pct']}%)")
             if best_so_far is None or ev["parity_pct"] > best_so_far[0]["parity_pct"]:
-                best_so_far = (attempt, ev)
+                best_so_far, stale = (attempt, ev), 0
             elif kind == "repair":
+                stale += 1
                 self._event("repair", f"Attempt {n} did not improve on attempt {best_so_far[0]['n']}; "
                                       f"the next repair starts from attempt {best_so_far[0]['n']}")
             base, ev = best_so_far
+            if stale >= 2 and ev["parity_pct"] < 100.0:
+                self._event("repair", f"Repair limit: two repairs in a row did not improve on attempt {base['n']}")
+                break
             if ev["parity_pct"] == 100.0:
                 result["time_to_parity_s"] = attempt["t"]
                 break

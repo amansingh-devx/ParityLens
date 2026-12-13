@@ -55,7 +55,7 @@ It includes ROUNDED arithmetic, implied decimals, COMP-3, a date field, negative
 ON SIZE ERROR, and a bad-record path driven by file status. See [samples/README.md](samples/README.md).
 
 ## Pipeline and where Gemini is used
-All Gemini calls use **`GEMINI_MODEL`** (default `gemini-3.6-flash`). If it is out of quota or unavailable, they fall back through **`GEMINI_FALLBACK_MODELS`** in order (default: `gemini-3.5-flash`, `gemini-3.8-flash`, `gemini-3.7-flash`, `gemini-3.5-flash-lite`, `gemini-3.1-flash-lite`, `gemini-2.5-flash-lite`). Both are set in `.env`, with no code edits. Every result and every `results.csv` row records the models that actually answered, so a fallback is never hidden; the UI flags it in red. Note that lite models are weaker, so parity may drop when they answer.
+All Gemini calls use **`GEMINI_MODEL`** (default `gemini-3.8-flash`, the model that answered reliably in live runs). If it is out of quota or unavailable, they fall back through **`GEMINI_FALLBACK_MODELS`** in order (default: `gemini-3.7-flash`, `gemini-3.6-flash`, `gemini-3.5-flash`, `gemini-3.5-flash-lite`, `gemini-3.1-flash-lite`, `gemini-2.5-flash-lite`). Both are set in `.env`, with no code edits. Every result and every `results.csv` row records the models that actually answered, so a fallback is never hidden; the UI flags it in red. Note that lite models are weaker, so parity may drop when they answer. A per-minute 429 on a model first waits the delay Gemini asks for (up to `GEMINI_RATE_WAIT_SECONDS`, default 30) and retries that model once before falling back, so a brief rate limit does not hand a stage to a lite model.
 
 | Step | Gemini? | What happens |
 |---|---|---|

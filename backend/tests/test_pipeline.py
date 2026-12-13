@@ -83,7 +83,9 @@ def test_repair_loop_is_bounded_and_history_kept():
     g, models = gem()
     res = pipeline.Pipeline(COBOL, {"normal.dat": NORMAL}, gemini=g).run()
     assert res["status"] == "partial", res["status"]
-    assert len(res["attempts"]) == config.MAX_REPAIR_ATTEMPTS + 1
+    # the stub never improves, so the run stops after two flat repairs instead of using all of them
+    assert len(res["attempts"]) == min(config.MAX_REPAIR_ATTEMPTS + 1, 3)
+    assert any(e["message"].startswith("Repair limit: two repairs in a row") for e in res["events"]), res["events"]
     print("  attempts:", [(a["n"], a["kind"], a["parity_pct"]) for a in res["attempts"]])
     print("  flagged functions:", [(f["name"], f["status"], f["needs_review"]) for f in res["functions"]])
 
@@ -140,6 +142,34 @@ def test_fallback_quota_then_unavailable_then_ok():
     g.generate_json("You are a COBOL modernisation analyst", "understand", u)  # a, b now cooling down
     assert m.seen[-1] == "c" and m.seen.count("a") == 1
     print("  next call skipped cooled-down models:", m.seen[3:])
+
+
+def test_short_rate_limit_waits_on_same_model():
+    """A per-minute 429 with a short retryDelay is waited out once instead of falling back to lite."""
+    class RateLimited(Exception):
+        code = 429
+
+    slept = []
+    reset_cooldowns()
+    stub = type("C", (), {})()
+    stub.models = StubModels()
+    errors = [RateLimited("429 RESOURCE_EXHAUSTED {'retryDelay': '7s'}"), RateLimited("429 again, retry in 50s")]
+
+    def flaky(model, contents, config, _orig=stub.models.generate_content):
+        if model == "main" and errors:
+            stub.models.seen.append(model)
+            raise errors.pop(0)
+        return _orig(model, contents, config)
+    stub.models.generate_content = flaky
+    g = Gemini(model="main", fallbacks=["lite"], client=stub, sleep=slept.append)
+    u = Usage()
+    g.generate_json("You are a COBOL modernisation analyst", "understand", u)
+    assert u.models_used == ["lite"] and stub.models.seen == ["main", "main", "lite"], stub.models.seen
+    assert len(slept) == 1 and 7 < slept[0] < 9, slept  # waited once; the 50 s delay was not waited
+    errors.append(RateLimited("429 {'retryDelay': '3s'}"))
+    reset_cooldowns()
+    g.generate_json("You are a COBOL modernisation analyst", "understand", u)
+    assert u.models_used == ["lite", "main"], u.models_used
 
 
 def test_transient_error_retries_same_model_first():

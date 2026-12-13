@@ -58,13 +58,15 @@ COBOL:
 {numbered(cobol)}"""
 
 
-def edge_cases(cobol: str, sample_records: list[str]) -> str:
+def edge_cases(cobol: str, sample_records: list[str], width: int | None = None) -> str:
     sample = "\n".join(sample_records[:5])
+    limit = (f" Every record must be at most {width} characters long (the input record length); "
+             "records longer than that make the original stop with file status 06." if width else "")
     return f"""Generate extra input records for this COBOL program that target known COBOL-to-Python
 migration pitfalls: rounding ties (.005) and truncation, negative amounts and sign handling,
 field overflow / ON SIZE ERROR, invalid and leap-year dates, and malformed records (non-numeric
 fields, wrong length, bad codes). Use the exact fixed-width layout shown in the program and the
-sample records. Produce 12 to 20 records.
+sample records. Produce 12 to 20 records.{limit}
 
 Return JSON: {{"records": [{{"record": "<one input line, no newline>",
   "targets": "rounding|truncation|sign|overflow|date|bad_record", "why": "short reason"}}]}}

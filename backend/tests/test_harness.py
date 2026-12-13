@@ -146,3 +146,26 @@ def test_python_sandbox_blocks_escape_and_allows_normal_code():
 def test_timeout_kills_process_group():
     res = runner.run_python("while True:\n    pass\n", _tmpfile("x\n"), timeout=1)
     assert res.timed_out and not res.ok
+
+
+def test_input_width_counts_separate_sign():
+    assert cobol_io.analyse(ARGV_PROG).input_width == 10
+    assert cobol_io.analyse(INTCALC).input_width == 35  # SIGN LEADING SEPARATE adds one character
+
+
+@needs_cobc
+def test_bad_edge_records_are_dropped_before_scoring():
+    """Seen live: one over-long Gemini record gave READ ERROR, STATUS 06, rc=12 and a cut-short
+    reference that was then scored. Such records are now dropped, each one is test-run on its own,
+    and the edge file is only scored when the COBOL run on it ends normally."""
+    prog = ARGV_PROG.replace("                   ADD 1 TO WS-N\n",
+                             "                   IF IN-REC = \"BOOM\"\n"
+                             "                       MOVE 12 TO RETURN-CODE STOP RUN\n"
+                             "                   END-IF\n"
+                             "                   ADD 1 TO WS-N\n")
+    p = pipeline.Pipeline(prog, {"in.dat": "AAAA\n"}, gemini=None)
+    exe = runner.compile_cobol(prog)
+    kept = p._vet_edge_cases(exe, [{"record": "OK1"}, {"record": "X" * 11}, {"record": "BOOM"},
+                                   {"record": "OK2   "}])
+    assert [r["record"] for r in kept] == ["OK1", "OK2"], kept
+    assert "Dropped 2 of 4" in p.warnings[-1], p.warnings

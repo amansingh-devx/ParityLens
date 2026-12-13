@@ -119,6 +119,7 @@ class Item:
     occurs: int = 1
     redefines: str | None = None
     usage: str = "DISPLAY"
+    sign_separate: bool = False  # SIGN ... SEPARATE: the sign takes its own position
     children: list = field(default_factory=list)
 
 
@@ -162,7 +163,8 @@ def _parse_items(section: str) -> list[Item]:
         item = Item(level=level if level != 77 else 1, name=name,
                     pic=pm.group(1).rstrip(".") if pm else None, value=_parse_value(rest),
                     occurs=int(om.group(1)) if om else 1, redefines=rm.group(1).upper() if rm else None,
-                    usage=um.group(1).upper() if um else "DISPLAY")
+                    usage=um.group(1).upper() if um else "DISPLAY",
+                    sign_separate=bool(re.search(r"\bSEPARATE\b", rest, re.I)))
         while stack and stack[-1].level >= item.level:
             stack.pop()
         if stack:
@@ -186,7 +188,10 @@ def _size(item: Item) -> int | None:
         return total
     if item.pic is None or item.usage != "DISPLAY":
         return None
-    return pic_size(item.pic)
+    n = pic_size(item.pic)
+    if n is not None and item.sign_separate and "S" in item.pic.upper():
+        n += 1
+    return n
 
 
 def _flatten(item: Item, start: int, fields: list, literals: list) -> int | None:
@@ -234,6 +239,7 @@ class ProgramFacts:
     files: list[FileSpec]
     records: list[dict]     # output record layouts: {name, fields, literals, width}
     uses_arguments: bool
+    input_width: int | None  # record length of the file opened INPUT, from its FD record
     unsupported: list[str]  # statements we refuse for safety, with line numbers
 
     @property
@@ -327,6 +333,10 @@ def analyse(source: str) -> ProgramFacts:
                         (r">>\s*(?!SOURCE\b)[A-Z]", "compiler directives other than >>SOURCE")):
             if re.search(kw, ln, re.I):
                 unsupported.append(f"line {i}: {why}")
+    in_selects = {f.select for f in files if f.mode == "INPUT"}
+    widths = [_size(by_name[rec]) for rec, sel in fd_records.items() if sel in in_selects and rec in by_name]
+    widths = [w for w in widths if w]
     return ProgramFacts(program_id=pid.group(1).upper() if pid else None, files=files, records=records,
+                        input_width=max(widths) if widths else None,
                         uses_arguments=bool(re.search(r"\bARGUMENT-(VALUE|NUMBER)\b", proc, re.I)),
                         unsupported=unsupported)

@@ -74,6 +74,12 @@ def reset_cooldowns():
     _COOLDOWN.clear()
 
 
+def _retry_delay(exc: Exception) -> float | None:
+    """Seconds a 429 asks us to wait (RetryInfo retryDelay, e.g. '17s' or 'retry in 17.2s'), or None."""
+    m = re.search(r"retry(?:_?delay['\"]?\s*[:=]\s*['\"]?| in )(\d+(?:\.\d+)?)s", str(exc), re.I)
+    return float(m.group(1)) if m else None
+
+
 def _classify(exc: Exception) -> str:
     """'next_model' (quota / model unavailable), 'retry' (transient) or 'fatal' (key/request problem)."""
     status, msg = _status_of(exc), str(exc).lower()
@@ -136,7 +142,7 @@ class Gemini:
             response_mime_type="application/json" if json_mode else "text/plain")
         failures = []
         for model in self._ordered_models():
-            attempt = 0
+            attempt, waited = 0, False
             while True:
                 t0 = time.perf_counter()
                 try:
@@ -157,6 +163,14 @@ class Gemini:
                         self._sleep(delay)
                         continue
                     daily = "perday" in str(exc).lower().replace("_", "")
+                    wait = _retry_delay(exc) if status == 429 and not daily else None
+                    if not waited and wait is not None and wait <= config.GEMINI_RATE_WAIT_SECONDS:
+                        # per-minute limit with a short retry delay: wait it out once on this model
+                        # rather than handing the stage to a weaker fallback (seen live: lite models).
+                        waited = True
+                        usage.retries += 1
+                        self._sleep(wait + random.uniform(0.5, 1.5))
+                        continue
                     cool = config.GEMINI_COOLDOWN_SECONDS * (12 if daily or status == 404 else 1)
                     _COOLDOWN[model] = (time.monotonic() + cool, f"{status}")
                     failures.append(f"{model}: {status or type(exc).__name__}"
