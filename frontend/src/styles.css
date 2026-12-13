@@ -146,6 +146,8 @@ input[type=checkbox] { accent-color: var(--accent); margin: 0; width: 13px; heig
 .side-head h2 { font-size: var(--fs-xs); font-weight: 650; text-transform: uppercase; letter-spacing: .06em; color: var(--fg2); }
 .side-count { font-size: var(--fs-xs); color: var(--dim); }
 .side-note { margin: 0 12px 6px; font-size: var(--fs-xs); color: var(--dim); }
+.side-pick { display: flex; margin: 2px 12px 8px; }
+.side-pick select { width: 100%; }
 .iconbtn { display: inline-flex; align-items: center; gap: 4px; height: 22px; padding: 0 7px; font-size: var(--fs-xs); color: var(--fg2); border: 1px solid transparent; border-radius: var(--r); cursor: pointer; }
 .iconbtn:hover:not(.disabled) { background: var(--bg3); border-color: var(--line2); color: var(--fg); }
 .iconbtn:focus-within { outline: 2px solid var(--accent); }

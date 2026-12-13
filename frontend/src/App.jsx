@@ -22,11 +22,11 @@ export default function App() {
   const [runsError, setRunsError] = useState('')
 
   // Next-run configuration
-  const [cobolSample, setCobolSample] = useState('INTCALC.cbl')
+  const [cobolSample, setCobolSample] = useState('')
   const [cobolFile, setCobolFile] = useState(null)
   const [cobolText, setCobolText] = useState(null)
   const [cobolError, setCobolError] = useState('')
-  const [inputSamples, setInputSamples] = useState(['normal.dat', 'edge_cases.dat'])
+  const [inputSamples, setInputSamples] = useState([])
   const [inputFiles, setInputFiles] = useState([])
   const [inputError, setInputError] = useState('')
   const [inputInfo, setInputInfo] = useState({})
@@ -217,8 +217,9 @@ export default function App() {
   const runProgram = programId(runSource)
   const cobolTabLabel = runSource
     ? (runMeta?.kind === 'live' ? runMeta.cobolName : runProgram ? `${runProgram} (PROGRAM-ID)` : 'COBOL source')
-    : cobolFile ? cobolFile.name : cobolSample || 'COBOL source'
+    : cobolFile ? cobolFile.name : cobolSample || 'No source'
   const previewName = preview ? (preview.startsWith('sample:') ? preview.slice(7) : inputFiles[+preview.slice(7)]?.name) : null
+  const hasSource = !!(runSource || cobolFile || cobolSample)
   const leftTabs = [{ id: 'cobol', label: cobolTabLabel, lang: 'cobol' }]
   if (preview && previewName) leftTabs.push({ id: 'preview', label: previewName, lang: 'data', onClose: () => { setPreview(null); setLeftTab('cobol') } })
   const onLeft = leftTab === 'preview' && !!preview
@@ -230,7 +231,7 @@ export default function App() {
       <label className="tb-field">
         <span className="visually-hidden">COBOL source for the next run</span>
         <select value={cobolFile ? '' : cobolSample} onChange={e => { setCobolFile(null); setCobolError(''); setCobolSample(e.target.value) }} disabled={busy}>
-          {cobolFile && <option value="">{cobolFile.name} (uploaded)</option>}
+          {cobolFile ? <option value="">{cobolFile.name} (uploaded)</option> : <option value="">No source selected</option>}
           {samples.cobol.map(s => <option key={s} value={s}>{s}</option>)}
         </select>
       </label>
@@ -238,11 +239,22 @@ export default function App() {
         <input type="file" className="visually-hidden" accept={COBOL_EXTENSIONS.join(',')} onChange={onCobolFile} disabled={busy} aria-label="Upload a COBOL module" />
         Upload…
       </label>
-      {cobolFile && <button className="btn small ghost" onClick={() => setCobolFile(null)} disabled={busy}>Use sample</button>}
+      {cobolFile && <button className="btn small ghost" onClick={() => setCobolFile(null)} disabled={busy}>Clear</button>}
       <span className="spacer" />
       {leftCode != null && !onLeft && <span className="dim small">{plural(leftCode.split('\n').length, 'line')}</span>}
       {onLeft && previewText != null && <span className="dim small">{plural(countRecords(previewText), 'record')}</span>}
     </>
+  )
+  const cobolEmpty = (
+    <div className="empty-state">
+      <b>No COBOL source yet</b>
+      <span>Upload a COBOL module to open it here, or pick a bundled sample from the list above.</span>
+      <label className={`btn primary ${busy ? 'disabled' : ''}`}>
+        <input type="file" className="visually-hidden" accept={COBOL_EXTENSIONS.join(',')} onChange={onCobolFile} disabled={busy} aria-label="Upload a COBOL module" />
+        Upload COBOL…
+      </label>
+      <span className="dim">{COBOL_EXTENSIONS.join(' ')} · max {MAX_COBOL_BYTES.toLocaleString('en-US')} bytes</span>
+    </div>
   )
   const leftInfo = cobolError ? <span className="bad">{cobolError}</span>
     : onLeft ? <span>Test input preview (read-only). Each line is one input record.</span>
@@ -287,7 +299,7 @@ export default function App() {
   ) : (
     <div className="empty-state">
       <b>No translation yet</b>
-      <span>Choose a COBOL source and test inputs, then run <kbd>Translate &amp; Verify</kbd>.</span>
+      <span>Upload a COBOL source and add test inputs, then run <kbd>Translate &amp; Verify</kbd>.</span>
       <span className="dim">Or open a saved run from the sidebar to see its stored results without calling Gemini.</span>
     </div>
   )
@@ -394,7 +406,10 @@ export default function App() {
         <div className="workbench">
           <aside className="sidebar" aria-label="Run configuration and history">
             <InputsPanel samples={samples.inputs} selected={inputSamples}
-              onToggle={(s, on) => setInputSamples(v => on ? [...v, s] : v.filter(x => x !== s))}
+              onToggle={(s, on) => {
+                setInputSamples(v => on ? [...v, s] : v.filter(x => x !== s))
+                if (!on && preview === `sample:${s}`) { setPreview(null); setLeftTab('cobol') }
+              }}
               uploads={inputFiles} onUpload={onInputFiles} onRemove={removeInput} info={inputInfo}
               previewing={onLeft ? preview : null}
               onPreview={key => { setPreview(key); setLeftTab('preview') }}
@@ -409,7 +424,7 @@ export default function App() {
                 <span className="runctx">
                   <b>{runLabel}</b>
                   {runMeta?.kind === 'saved' && <span className="dim">{savedWhen ? `ran ${savedWhen}` : 'run time not recorded'} · stored result, no Gemini call</span>}
-                  {!runMeta && <span className="dim">{cobolFile ? cobolFile.name : cobolSample} · {plural(inputSamples.length + inputFiles.length, 'input file')}{useEdge ? ' + Gemini edge cases' : ''}</span>}
+                  {!runMeta && <span className="dim">{cobolFile ? cobolFile.name : cobolSample || 'No COBOL source'} · {plural(inputSamples.length + inputFiles.length, 'input file')}{useEdge ? ' + Gemini edge cases' : ''}</span>}
                 </span>
               </div>
               <div className="runbar-r">
@@ -419,7 +434,7 @@ export default function App() {
                     onChange={e => setAccessCode(e.target.value)} />
                 )}
                 {runMeta && !busy && <button className="btn" onClick={closeRun} title="Close the open run and return to the next-run setup">Close run</button>}
-                <button className="btn primary" onClick={start} disabled={busy || !!cobolError || (!inputSamples.length && !inputFiles.length)}
+                <button className="btn primary" onClick={start} disabled={busy || !!cobolError || (!cobolFile && !cobolSample) || (!inputSamples.length && !inputFiles.length)}
                   title="Translate with Gemini, then run COBOL and Python on the test inputs and compare (Ctrl+Enter)">
                   {running && runMeta?.kind === 'live' ? 'Running…' : 'Translate & Verify'}
                 </button>
@@ -443,7 +458,7 @@ export default function App() {
                 toolbar={sourceToolbar} info={leftInfo} code={leftCode} lang={onLeft ? 'data' : 'cobol'}
                 highlight={onLeft ? [] : cobolHighlight} fnMarks={onLeft || !runSource ? {} : cobolFnMarks}
                 onLineClick={!onLeft && result?.functions?.length ? pickLine('cobol_lines', 'COBOL') : undefined}
-                empty={<div className="empty-state"><span className="spin" aria-hidden="true" /><span>Loading…</span></div>} />
+                empty={hasSource || onLeft ? <div className="empty-state"><span className="spin" aria-hidden="true" /><span>Loading…</span></div> : cobolEmpty} />
               <CodeEditor side="right" ariaLabel="Translated Python" tabs={pyTabs} activeTab="py"
                 toolbar={pyToolbar} info={pyInfo} code={shownCode ?? null} lang="python"
                 highlight={pyHighlight} marks={pyMarks} fnMarks={pyFnMarks}

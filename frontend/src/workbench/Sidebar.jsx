@@ -16,7 +16,7 @@ function Section({ title, count, actions, children }) {
 
 const fmtBytes = b => (b < 1024 ? `${b} B` : `${(b / 1024).toFixed(1)} KB`)
 
-/** Test input files: bundled samples (checkbox) and uploaded files (removable). Click a name to preview it. */
+/** Test input files the user added: bundled samples and uploads (both removable). Starts empty. Click a name to preview it. */
 export function InputsPanel({ samples, selected, onToggle, uploads, onUpload, onRemove, onPreview, previewing, info, useEdge, onUseEdge, error, disabled }) {
   const total = selected.length + uploads.length
   return (
@@ -26,13 +26,14 @@ export function InputsPanel({ samples, selected, onToggle, uploads, onUpload, on
         <span aria-hidden="true">+</span> Add
       </label>}>
       <ul className="filelist" aria-label="Test input files">
-        {samples.map(s => (
+        {selected.map(s => (
           <li key={s} className={previewing === `sample:${s}` ? 'on' : ''}>
-            <input type="checkbox" id={`in-${s}`} checked={selected.includes(s)} disabled={disabled} onChange={e => onToggle(s, e.target.checked)} />
+            <input type="checkbox" checked readOnly disabled aria-label={`${s} (bundled sample, included)`} />
             <button className="fname" onClick={() => onPreview(`sample:${s}`)} title={`Preview ${s}`}>
               <span className="ficon data" aria-hidden="true" />{s}
             </button>
-            <label htmlFor={`in-${s}`} className="fmeta">{info[`sample:${s}`] != null ? plural(info[`sample:${s}`], 'record') : 'sample'}</label>
+            <span className="fmeta">{info[`sample:${s}`] != null ? plural(info[`sample:${s}`], 'record') : 'sample'}</span>
+            <button className="xbtn" onClick={() => onToggle(s, false)} disabled={disabled} aria-label={`Remove ${s}`} title="Remove">×</button>
           </li>
         ))}
         {uploads.map((f, i) => (
@@ -46,6 +47,16 @@ export function InputsPanel({ samples, selected, onToggle, uploads, onUpload, on
           </li>
         ))}
       </ul>
+      {total === 0 && <p className="side-note">No test inputs yet. Use <b>+ Add</b> to upload input files{samples.length ? ', or add a bundled sample below' : ''}.</p>}
+      {samples.some(x => !selected.includes(x)) && (
+        <label className="tb-field side-pick">
+          <span className="visually-hidden">Add a bundled sample input</span>
+          <select value="" onChange={e => e.target.value && onToggle(e.target.value, true)} disabled={disabled}>
+            <option value="">Add a bundled sample…</option>
+            {samples.filter(x => !selected.includes(x)).map(x => <option key={x} value={x}>{x}</option>)}
+          </select>
+        </label>
+      )}
       {error && <div className="msg bad" role="alert">{error}</div>}
       <label className="optrow">
         <input type="checkbox" checked={useEdge} onChange={e => onUseEdge(e.target.checked)} disabled={disabled} />
