@@ -1,43 +1,10 @@
-import React, { useEffect, useRef, useState } from 'react'
+import React, { useEffect, useState } from 'react'
+import { diffRows, diffStats, fmtRanges, fmtSeconds } from './lib/run.js'
 
-const inRanges = (n, ranges) => ranges.some(([a, b]) => n >= a && n <= b)
+const STATUS_LABEL = { pass: 'pass', fail: 'fail', unverified: 'unverified' }
 
-// Scroll the pane so the first highlighted line is visible, unless part of the highlight already is.
-function scrollToHighlight(pre, highlight) {
-  if (!pre || !highlight.length) return
-  const top = pre.scrollTop, bottom = top + pre.clientHeight
-  const visible = highlight.some(([a, b]) => {
-    const first = pre.querySelector(`[data-line="${a}"]`), last = pre.querySelector(`[data-line="${b}"]`)
-    return first && last && first.offsetTop < bottom && last.offsetTop + last.offsetHeight > top
-  })
-  if (visible) return
-  const el = pre.querySelector(`[data-line="${highlight[0][0]}"]`)
-  if (el) pre.scrollTop = el.offsetTop - 40
-}
-
-export function CodePane({ title, hint, code, highlight, onLineClick, label }) {
-  const ref = useRef(null)
-  useEffect(() => scrollToHighlight(ref.current, highlight), [highlight])
-  return (
-    <div className="card code">
-      <div className="code-head">
-        <h2>{title}</h2>
-        {hint && <span className="muted small">{hint}</span>}
-      </div>
-      <div className={`rangelabel ${label ? '' : 'none'}`}>{label || 'Nothing selected'}</div>
-      <pre ref={ref}>
-        {(code || '').split('\n').map((ln, i) => (
-          <div key={i} data-line={i + 1} className={`ln ${inRanges(i + 1, highlight) ? 'hl' : ''} ${onLineClick ? 'click' : ''}`}
-            onClick={onLineClick ? () => onLineClick(i + 1) : undefined}>
-            <span className="no">{i + 1}</span>{ln || ' '}
-          </div>
-        ))}
-      </pre>
-    </div>
-  )
-}
-
-export function Evidence({ fn, code, decision, onDecide, jobId, api, accessCode }) {
+/** Evidence for one function: what the executed check proves, open uncertainty, and the review decision. */
+export function Evidence({ fn, code, decision, onDecide, jobId, api, accessCode, canReverify }) {
   const src = fn.python_lines ? code.split('\n').slice(fn.python_lines[0] - 1, fn.python_lines[1]).join('\n') : ''
   const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState(src)
@@ -54,113 +21,102 @@ export function Evidence({ fn, code, decision, onDecide, jobId, api, accessCode 
 
   return (
     <div className="evidence">
-      <div className="evidence-head">
-        <h3>{fn.name}</h3>
-        <span className={`badge big ${fn.status}`}>{fn.status.toUpperCase()}</span>
-        {fn.needs_review ? <span className="badge big review">NEEDS HUMAN REVIEW</span> : <span className="badge neutral">no risk flags</span>}
-        <span className="evidence-pct">function parity (records not implicated): <b>{fn.parity_pct}%</b></span>
+      <div className="ev-head">
+        <h3 className="mono">{fn.name}()</h3>
+        <span className={`lbl ${fn.status}`}>{STATUS_LABEL[fn.status] || fn.status}</span>
+        {fn.needs_review ? <span className="lbl review">needs human review</span> : <span className="lbl neutral">no risk flags</span>}
+        <span className="spacer" />
+        <span className="dim small">function parity (records not implicated) <b className="fg">{fn.parity_pct}%</b></span>
       </div>
-      {fn.summary && <p className="evidence-summary">{fn.summary}</p>}
-      <dl className="evidence-facts">
-        <div><dt>COBOL lines</dt><dd>{fn.cobol_lines.map(r => `${r[0]}–${r[1]}`).join(', ') || 'none mapped'}</dd></div>
-        <div><dt>Python lines</dt><dd>{fn.python_lines ? `${fn.python_lines[0]}–${fn.python_lines[1]}` : 'not found'}</dd></div>
-        <div><dt>Output fields</dt><dd>{fn.output_fields.join(', ') || 'none'}</dd></div>
+      {fn.summary && <p className="ev-summary">{fn.summary}</p>}
+      <dl className="kv">
+        <dt>COBOL lines</dt><dd className="mono">{fn.cobol_lines.length ? fmtRanges(fn.cobol_lines) : 'none mapped'}</dd>
+        <dt>Python lines</dt><dd className="mono">{fn.python_lines ? fmtRanges([fn.python_lines]) : 'not found'}</dd>
+        <dt>Output fields</dt><dd className="mono">{fn.output_fields.join(', ') || 'none'}</dd>
       </dl>
-      <div className="grid2">
-        <div className="panel proves"><h4>What the check proves</h4><p>{fn.proves}</p></div>
-        <div className="panel uncertain"><h4>Where uncertainty remains</h4><ul>{fn.uncertainty.map((u, i) => <li key={i}>{u}</li>)}</ul></div>
+      <div className="ev-grid">
+        <div className="ev-box proves"><h4>What the executed check proves</h4><p>{fn.proves}</p></div>
+        <div className="ev-box uncertain"><h4>Where uncertainty remains</h4><ul>{fn.uncertainty.map((u, i) => <li key={i}>{u}</li>)}</ul></div>
       </div>
-      {fn.reasons.length > 0 && <div className="panel flags"><h4>Flag reasons</h4><ul>{fn.reasons.map((r, i) => <li key={i}>{r}</li>)}</ul></div>}
+      {fn.reasons.length > 0 && <div className="ev-box flags"><h4>Flag reasons</h4><ul>{fn.reasons.map((r, i) => <li key={i}>{r}</li>)}</ul></div>}
       <div className="decide-row">
-        <span className="decide-label">Your decision</span>
-        <button className={`decide accept ${decision?.decision === 'accept' ? 'on' : ''}`} aria-pressed={decision?.decision === 'accept'} aria-label={`Accept ${fn.name}`} onClick={() => onDecide(fn.name, 'accept')}>✓ Accept</button>
-        <button className={`decide edit ${decision?.decision === 'edit' ? 'on' : ''}`} aria-pressed={decision?.decision === 'edit'} aria-label={`Edit ${fn.name}`} onClick={() => setEditing(true)} disabled={!fn.python_lines}>✎ Edit</button>
-        <button className={`decide reject ${decision?.decision === 'reject' ? 'on' : ''}`} aria-pressed={decision?.decision === 'reject'} aria-label={`Reject ${fn.name}`} onClick={() => onDecide(fn.name, 'reject')}>✕ Reject</button>
-        {decision && <span className="muted">decision: <b>{decision.decision}</b></span>}
+        <span className="dim small">Review decision</span>
+        <div className="seg" role="group" aria-label={`Decision for ${fn.name}`}>
+          <button className={`accept ${decision?.decision === 'accept' ? 'on' : ''}`} aria-pressed={decision?.decision === 'accept'} aria-label={`Accept ${fn.name}`} onClick={() => onDecide(fn.name, 'accept')}>Accept</button>
+          <button className={`edit ${decision?.decision === 'edit' ? 'on' : ''}`} aria-pressed={decision?.decision === 'edit'} aria-label={`Edit ${fn.name}`} onClick={() => setEditing(true)} disabled={!fn.python_lines}>Edit</button>
+          <button className={`reject ${decision?.decision === 'reject' ? 'on' : ''}`} aria-pressed={decision?.decision === 'reject'} aria-label={`Reject ${fn.name}`} onClick={() => onDecide(fn.name, 'reject')}>Reject</button>
+        </div>
       </div>
       {editing && (
-        <div className="editor">
-          <textarea value={draft} onChange={e => setDraft(e.target.value)} rows={Math.min(30, draft.split('\n').length + 2)} spellCheck={false} />
-          <div className="row">
-            <button className="primary" onClick={() => { onDecide(fn.name, 'edit', draft); setEditing(false) }}>Save edit (marks as unverified)</button>
-            <button onClick={reverify} aria-label={`Re-run parity with the edited ${fn.name}`}>Re-run parity with this edit</button>
-            <button onClick={() => setEditing(false)} aria-label="Cancel editing">Cancel</button>
+        <div className="ev-edit">
+          <textarea value={draft} onChange={e => setDraft(e.target.value)} rows={Math.min(24, draft.split('\n').length + 2)} spellCheck={false}
+            aria-label={`Edit the Python code of ${fn.name}`} />
+          <div className="btnrow">
+            <button className="btn primary" onClick={() => { onDecide(fn.name, 'edit', draft); setEditing(false) }}>Save edit (marks as unverified)</button>
+            <button className="btn" onClick={reverify} disabled={!canReverify} title={canReverify ? '' : 'Re-running parity is only available for live runs, not saved ones.'}
+              aria-label={`Re-run parity with the edited ${fn.name}`}>Re-run parity with this edit</button>
+            <button className="btn ghost" onClick={() => setEditing(false)} aria-label="Cancel editing">Cancel</button>
           </div>
-          {verify?.loading && <p className="muted">running…</p>}
-          {verify?.error && <p className="error">{verify.error}</p>}
-          {verify?.total != null && <p>Re-check on the same inputs: <b>{verify.identical}/{verify.total} ({verify.parity_pct}%)</b>{verify.stderr && <pre className="small">{verify.stderr}</pre>}</p>}
+          {!canReverify && <p className="dim small">Re-running parity needs the live run's inputs, so it is only available for live runs.</p>}
+          {verify?.loading && <p className="dim"><span className="spin" aria-hidden="true" /> Running Python on the same inputs…</p>}
+          {verify?.error && <div className="msg bad">{verify.error}</div>}
+          {verify?.total != null && (
+            <div className={`msg ${verify.parity_pct === 100 ? 'ok' : 'warn'}`}>Re-check on the same inputs: <b>{verify.identical}/{verify.total} ({verify.parity_pct}%)</b>
+              {verify.stderr && <pre className="console">{verify.stderr}</pre>}</div>
+          )}
         </div>
       )}
     </div>
   )
 }
 
-// Per-attempt parity as columns (one series, 0–100%). Hover or focus a column for its numbers;
-// the attempt list below is the table view.
-export function AttemptsChart({ attempts, selected }) {
-  const [hover, setHover] = useState(null)
-  const slot = 96, padL = 48, padR = 12, padT = 26, plotH = 170, padB = 30, barW = 24
-  const W = padL + padR + slot * attempts.length, H = padT + plotH + padB
-  const y = pct => padT + plotH - (plotH * pct) / 100
-  const best = Math.max(...attempts.map(a => a.parity_pct))
-  const active = attempts.find(a => a.n === hover)
-  const describe = a => `Attempt #${a.n} (${a.kind}): ${a.identical}/${a.total} identical (${a.parity_pct}%) at ${a.t}s`
+/** One attempt's code changes as a GitHub-style unified diff with old/new line numbers. */
+function DiffView({ diff, from, to }) {
+  const rows = diffRows(diff)
   return (
-    <figure className="chart">
-      <figcaption className="chart-title">Parity per attempt <span className="muted">(% of output records identical to COBOL)</span></figcaption>
-      <svg viewBox={`0 0 ${W} ${H}`} width={W} height={H} role="img" aria-label={attempts.map(describe).join('. ')}>
-        {[0, 50, 100].map(t => (
-          <g key={t}>
-            <line x1={padL} x2={W - padR} y1={y(t)} y2={y(t)} className="grid" />
-            <text x={padL - 8} y={y(t)} className="tick" textAnchor="end" dominantBaseline="middle">{t}%</text>
-          </g>
+    <div className="gdiff" role="table" aria-label={`Changes from attempt ${from} to attempt ${to}`}>
+      <div className="gdiff-file">attempt_{from}.py → attempt_{to}.py</div>
+      {rows.map((r, i) => r.kind === 'hunk'
+        ? <div key={i} className="gd-row hunk"><span className="gd-n" /><span className="gd-n" /><span className="gd-code">{r.text}</span></div>
+        : (
+          <div key={i} className={`gd-row ${r.kind}`}>
+            <span className="gd-n">{r.o ?? ''}</span><span className="gd-n">{r.n ?? ''}</span>
+            <span className="gd-code"><span className="gd-sign">{r.kind === 'add' ? '+' : r.kind === 'del' ? '−' : ' '}</span>{r.text || ' '}</span>
+          </div>
         ))}
-        {attempts.map((a, i) => {
-          const cx = padL + slot * i + slot / 2, top = y(a.parity_pct), h = padT + plotH - top
-          const r = Math.min(4, h)
-          // column with a 4px rounded top, square at the baseline
-          const d = h > 0 ? `M${cx - barW / 2},${padT + plotH} V${top + r} q0,-${r} ${r},-${r} H${cx + barW / 2 - r} q${r},0 ${r},${r} V${padT + plotH} Z` : ''
-          const label = a.n === selected || (a.parity_pct === best && !attempts.some(b => b.n === selected))
-          return (
-            <g key={a.n} className={`col ${hover === a.n ? 'on' : ''}`} tabIndex={0} aria-label={describe(a)}
-              onMouseEnter={() => setHover(a.n)} onMouseLeave={() => setHover(null)} onFocus={() => setHover(a.n)} onBlur={() => setHover(null)}>
-              <rect x={cx - slot / 2} y={padT} width={slot} height={plotH} className="hit" />
-              {d && <path d={d} className="bar" />}
-              {label && <text x={cx} y={top - 6} className="vlabel" textAnchor="middle">{a.parity_pct}%</text>}
-              <text x={cx} y={padT + plotH + 20} className="tick" textAnchor="middle">#{a.n}{a.n === selected ? ' shown' : ''}</text>
-            </g>
-          )
-        })}
-        <line x1={padL} x2={W - padR} y1={padT + plotH} y2={padT + plotH} className="axis" />
-      </svg>
-      <div className="chart-readout" aria-live="polite">{active ? describe(active) : <span className="muted">Hover or focus a column for details.</span>}</div>
-    </figure>
+    </div>
   )
 }
 
-export function Attempts({ attempts, selected }) {
-  const [open, setOpen] = useState(null)
+export function Attempts({ attempts, selected, onShowCode }) {
+  const [open, setOpen] = useState(() => attempts.find(a => a.code_diff)?.n ?? null)
   return (
-    <div>
-      <AttemptsChart attempts={attempts} selected={selected} />
-      {attempts.map(a => (
-        <div key={a.n} className="attempt">
-          <button className="row attempt-row" onClick={() => setOpen(open === a.n ? null : a.n)} aria-expanded={open === a.n}
-            aria-label={`Attempt ${a.n}: ${a.identical} of ${a.total} identical. ${open === a.n ? 'Hide' : 'Show'} code changes`}>
-            <b>#{a.n}</b> <span className="tag">{a.kind}</span>
-            <span>{a.identical}/{a.total} identical ({a.parity_pct}%)</span>
-            <span className="muted">at {a.t}s</span>
-            {a.n === selected && <span className="tag">shown</span>}
-            <span className="muted" aria-hidden="true">{open === a.n ? '▾' : '▸'}</span>
-          </button>
-          {a.change_summary && <p className="muted">Gemini’s change note: {a.change_summary}</p>}
-          {open === a.n && (
-            a.code_diff ? <pre className="diff">{a.code_diff.split('\n').map((l, i) =>
-              <div key={i} className={l.startsWith('+') ? 'add' : l.startsWith('-') ? 'del' : ''}>{l}</div>)}</pre>
-              : <p className="muted">Initial translation (no previous attempt to diff against).</p>
-          )}
-        </div>
-      ))}
+    <div className="attempt-list">
+      {attempts.map((a, i) => {
+        const st = diffStats(a.code_diff)
+        const tone = a.parity_pct === 100 ? 'pass' : 'partial'
+        return (
+          <div key={a.n} className={`att ${open === a.n ? 'open' : ''}`}>
+            <div className="att-row">
+              <button className="att-toggle" onClick={() => setOpen(open === a.n ? null : a.n)} aria-expanded={open === a.n}
+                aria-label={`Attempt ${a.n}: ${a.identical} of ${a.total} identical. ${open === a.n ? 'Hide' : 'Show'} code changes`}>
+                <span className="caret" aria-hidden="true">{open === a.n ? '▾' : '▸'}</span>
+                <span className={`sdot ${tone}`} aria-hidden="true" />
+                <b>#{a.n}</b><span className="lbl neutral">{a.kind}</span>
+                <span className="mono">{a.identical}/{a.total}</span><span className={tone === 'pass' ? 'ok' : 'warn-t'}>{a.parity_pct}%</span>
+                {a.code_diff ? <span className="mono small"><span className="ok">+{st.add}</span> <span className="bad">−{st.del}</span></span> : <span className="dim small">initial translation</span>}
+                <span className="dim small">at {fmtSeconds(a.t)}</span>
+                {a.n === selected && <span className="lbl accent">selected result</span>}
+              </button>
+              <span className="spacer" />
+              <button className="btn small" onClick={() => onShowCode(a.n)}>Open in editor</button>
+            </div>
+            {a.change_summary && <p className="att-note"><span className="dim">Gemini's change note:</span> {a.change_summary}</p>}
+            {open === a.n && (a.code_diff ? <DiffView diff={a.code_diff} from={attempts[i - 1]?.n ?? a.n - 1} to={a.n} />
+              : <p className="dim att-note">Initial translation (no previous attempt to diff against).</p>)}
+          </div>
+        )
+      })}
     </div>
   )
 }
@@ -258,17 +214,18 @@ export function ExportBar({ result, decisions, api }) {
   }
 
   return (
-    <section className="card exportbar">
-      <h2>Export</h2>
-      <span className="muted">{nAccepted} accepted/edited of {result.functions.length} functions; only those are exported.</span>
+    <div className="exportbar">
+      <b>Export</b>
+      <span className="dim">{nAccepted} of {result.functions.length} functions accepted or edited; only those are exported.</span>
       {flagged.length > 0 && (
-        <label className="check warnbox">
+        <label className="optrow inline warnbox">
           <input type="checkbox" checked={confirm} onChange={e => setConfirm(e.target.checked)} />
-          I confirm exporting flagged/unverified code: {flagged.map(f => f.name).join(', ')}
+          <span>Confirm exporting flagged/unverified code: {flagged.map(f => f.name).join(', ')}</span>
         </label>
       )}
-      <button className="primary" disabled={nAccepted === 0 || (flagged.length > 0 && !confirm)} onClick={doExport}>Export accepted code</button>
-      {msg && <span>{msg}</span>}
-    </section>
+      <span className="spacer" />
+      {msg && <span className="small">{msg}</span>}
+      <button className="btn primary" disabled={nAccepted === 0 || (flagged.length > 0 && !confirm)} onClick={doExport}>Export accepted code</button>
+    </div>
   )
 }
