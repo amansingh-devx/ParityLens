@@ -91,9 +91,10 @@ function RecordDiff({ r, layout }) {
   )
 }
 
-export function Records({ attempts, selected, layout }) {
+export function Records({ attempts, selected, layout, initialFile }) {
   const [n, setN] = useState(selected)
-  const [file, setFile] = useState('all')
+  const [file, setFile] = useState(initialFile?.name || 'all')
+  useEffect(() => { if (initialFile) setFile(initialFile.name) }, [initialFile])
   const [field, setField] = useState('all')
   const [sort, setSort] = useState('file') // file order | asc | desc by record index
   useEffect(() => setN(selected), [selected])
@@ -122,7 +123,7 @@ export function Records({ attempts, selected, layout }) {
         <label>Attempt{' '}
           <select value={attempt.n} onChange={e => setN(Number(e.target.value))}>
             {attempts.map(a => <option key={a.n} value={a.n}>
-              #{a.n} · {a.identical}/{a.total} identical{a.n === selected ? ' (shown above)' : ''}</option>)}
+              #{a.n} · {a.identical}/{a.total} identical{a.n === selected ? ' (selected result)' : ''}</option>)}
           </select>
         </label>
         <label>File{' '}
@@ -174,7 +175,7 @@ export function Records({ attempts, selected, layout }) {
           </table></div>
         )}
       {allRows.length > 0 && <p className="muted small">Showing {rows.length} of {allRows.length} differing record(s).</p>}
-      {attempt.stderr && <><h4>Python stderr</h4><pre className="small">{attempt.stderr}</pre></>}
+      {attempt.stderr && <><h4>Python stderr</h4><pre className="console">{attempt.stderr}</pre></>}
     </div>
   )
 }
