@@ -88,12 +88,6 @@ def test_repair_loop_is_bounded_and_history_kept():
     print("  flagged functions:", [(f["name"], f["status"], f["needs_review"]) for f in res["functions"]])
 
 
-def test_side_call_failure_is_only_a_warning():
-    g, _ = gem(script=[400])  # whichever parallel call gets it, the others finish
-    res = pipeline.Pipeline(COBOL, {"normal.dat": NORMAL}, gemini=g, max_repairs=0).run()
-    assert res["status"] != "failed" or res["error"]["stage"] == "translate"
-
-
 def test_parallel_stages_share_one_client():
     """Regression: parallel stages each built a client; replaced ones were closed mid-call."""
     import threading
@@ -124,17 +118,16 @@ def test_backoff_then_success():
 
 
 def test_retry_limit_gives_clear_failure():
-    # understand, translate and edge cases run in parallel; only a failed translate ends the run
-    g, _ = gem(script=[500] * 3 * (config.GEMINI_MAX_RETRIES + 1))
+    g, _ = gem(script=[500] * (config.GEMINI_MAX_RETRIES + 1))
     res = pipeline.Pipeline(COBOL, {"normal.dat": NORMAL}, gemini=g).run()
-    assert res["status"] == "failed" and res["error"]["stage"] == "translate", res["error"]
+    assert res["status"] == "failed" and res["error"]["stage"] == "understand"
     print("  error:", res["error"]["message"][:90])
 
 
 def test_non_retryable_fails_fast():
-    g, models = gem(script=[400] * 3)
+    g, models = gem(script=[400])
     res = pipeline.Pipeline(COBOL, {"normal.dat": NORMAL}, gemini=g).run()
-    assert res["status"] == "failed" and models.calls == 3  # one call per parallel stage, no retries
+    assert res["status"] == "failed" and models.calls == 1
     print("  error:", res["error"]["message"][:90])
 
 

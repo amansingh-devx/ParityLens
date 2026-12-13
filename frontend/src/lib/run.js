@@ -52,7 +52,7 @@ export function geminiIssues(result) {
 export const STAGES = [
   { id: 'compile', label: 'Compile', detail: 'GnuCOBOL cobc' },
   { id: 'run', label: 'Run COBOL', detail: 'reference outputs' },
-  { id: 'understand', label: 'Understand', detail: 'Gemini: business rules (parallel)' },
+  { id: 'understand', label: 'Understand', detail: 'Gemini: business rules' },
   { id: 'edge_cases', label: 'Edge cases', detail: 'Gemini: test records (parallel)' },
   { id: 'translate', label: 'Translate', detail: 'Gemini: COBOL → Python' },
 ]
@@ -65,9 +65,8 @@ const ATTEMPT_START = /^Attempt (\d+): running/
 export function pipelineFromJob(job) {
   const events = job?.events || []
   const running = !!job && job.state !== 'done'
-  // a parallel stage's "ready" event does not end the stage that is still running
-  const PARALLEL = ['understand', 'edge_cases']
-  const lastMain = [...events].reverse().find(e => !(PARALLEL.includes(e.stage) && /^(ready|skipped):/.test(e.message)))
+  // the parallel edge-case "ready" event does not end the stage that is still running
+  const lastMain = [...events].reverse().find(e => !(e.stage === 'edge_cases' && /^ready:/.test(e.message)))
   const failedStage = job?.result?.error?.stage
   const stageEvents = id => events.filter(e => e.stage === id)
   const nextT = idx => events.slice(idx + 1).find(Boolean)?.t
@@ -82,7 +81,7 @@ export function pipelineFromJob(job) {
     const skipped = evs.some(e => /^skipped:/.test(e.message))
     const failed = evs.some(e => /^FAILED:/.test(e.message)) || (failedStage === s.id && !running)
     const finish = evs.find(e => /^ready:/.test(e.message))
-    const isCurrent = running && lastMain && (lastMain.stage === s.id || (PARALLEL.includes(s.id) && !finish && !skipped && PARALLEL.concat('translate').includes(lastMain.stage)))
+    const isCurrent = running && lastMain && (lastMain.stage === s.id || (s.id === 'edge_cases' && !finish && !skipped && lastMain.stage === 'translate'))
     // Time spent in this stage = the gaps after each of its events (a stage can recur, e.g. the
     // COBOL run on edge cases). A parallel stage that reports its own finish uses that instead.
     let dur = null

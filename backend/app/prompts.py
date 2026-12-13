@@ -45,7 +45,9 @@ Requirements:
 - One Python function per COBOL paragraph where sensible. Put a comment on the line above each
   `def` citing the COBOL source lines, e.g. `# COBOL 120-135: 4000-CALC-INTEREST`.
 
-{"Business rules already extracted (for reference):" + chr(10) + str(rules) + chr(10) if rules else ""}
+Business rules already extracted (for reference):
+{rules}
+
 Return JSON: {{"code": "<full python program>",
   "functions": [{{"name": "<python function name>", "cobol_lines": [[start, end], ...],
                   "output_fields": ["<subset of {fields}>"],
