@@ -88,6 +88,12 @@ def test_repair_loop_is_bounded_and_history_kept():
     print("  flagged functions:", [(f["name"], f["status"], f["needs_review"]) for f in res["functions"]])
 
 
+def test_side_call_failure_is_only_a_warning():
+    g, _ = gem(script=[400])  # whichever parallel call gets it, the others finish
+    res = pipeline.Pipeline(COBOL, {"normal.dat": NORMAL}, gemini=g, max_repairs=0).run()
+    assert res["status"] != "failed" or res["error"]["stage"] == "translate"
+
+
 def test_backoff_then_success():
     g, models = gem(script=[503, 503])
     res = pipeline.Pipeline(COBOL, {"normal.dat": NORMAL}, gemini=g, max_repairs=0).run()
@@ -96,16 +102,17 @@ def test_backoff_then_success():
 
 
 def test_retry_limit_gives_clear_failure():
-    g, _ = gem(script=[500] * (config.GEMINI_MAX_RETRIES + 1))
+    # understand, translate and edge cases run in parallel; only a failed translate ends the run
+    g, _ = gem(script=[500] * 3 * (config.GEMINI_MAX_RETRIES + 1))
     res = pipeline.Pipeline(COBOL, {"normal.dat": NORMAL}, gemini=g).run()
-    assert res["status"] == "failed" and res["error"]["stage"] == "understand"
+    assert res["status"] == "failed" and res["error"]["stage"] == "translate", res["error"]
     print("  error:", res["error"]["message"][:90])
 
 
 def test_non_retryable_fails_fast():
-    g, models = gem(script=[400])
+    g, models = gem(script=[400] * 3)
     res = pipeline.Pipeline(COBOL, {"normal.dat": NORMAL}, gemini=g).run()
-    assert res["status"] == "failed" and models.calls == 1
+    assert res["status"] == "failed" and models.calls == 3  # one call per parallel stage, no retries
     print("  error:", res["error"]["message"][:90])
 
 

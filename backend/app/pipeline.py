@@ -263,41 +263,54 @@ class Pipeline:
                 "ASSIGN names (DD_name/env), under its default file name, and as argument 1 if it reads "
                 "ARGUMENT-VALUE; the report must be a LINE SEQUENTIAL file it opens OUTPUT.")
 
-        # A. understand
-        self._event("understand", "Gemini: extracting business rules")
-        rules = self.gemini.generate_json(prompts.understand(self.cobol), "understand", self.usage)
-        result["rules"] = rules.get("rules", []) if isinstance(rules, dict) else []
+        # A. understand, B. translate and C. edge cases are independent Gemini calls, so they run
+        # at the same time. Translate gets the full COBOL; the rules are for the reviewer, so a
+        # failed understand or edge-case call is a warning, while a failed translate ends the run.
+        # Each side call has its own Usage, merged after the join.
+        side = {}
 
-        # C. edge cases run in parallel with translation (independent calls; a failure here is
-        # reported but does not stop the run). Own Usage object, merged after the join.
-        edge = {"recs": [], "usage": Usage(), "error": None}
-        worker = None
-        if self.use_edge_cases:
-            self._event("edge_cases", "Gemini: generating pitfall-targeting test records (in parallel)")
-            sample = next(iter(self.inputs.values())).splitlines()
+        def start(stage: str, label: str, prompt: str, finish):
+            box = {"usage": Usage(), "error": None}
 
-            def gen_edges():
+            def work():
                 try:
-                    ec = self.gemini.generate_json(prompts.edge_cases(self.cobol, sample), "edge_cases", edge["usage"])
-                    recs = [r for r in (ec.get("records", []) if isinstance(ec, dict) else [])
-                            if isinstance(r, dict) and isinstance(r.get("record"), str)]
-                    edge["recs"] = [{**r, "record": r["record"].replace("\r", "").replace("\n", "")[:200]}
-                                    for r in recs][:40]
-                    self._event("edge_cases", f"ready: {len(edge['recs'])} record(s)")
+                    finish(box, self.gemini.generate_json(prompt, stage, box["usage"]))
                 except GeminiFailure as exc:
-                    edge["error"] = exc
-            worker = threading.Thread(target=gen_edges, daemon=True)
-            worker.start()
+                    box["error"] = exc
+            self._event(stage, label)
+            box["thread"] = threading.Thread(target=work, daemon=True)
+            box["thread"].start()
+            side[stage] = box
 
-        # B. translate
+        def finish_rules(box, rules):
+            result["rules"] = rules.get("rules", []) if isinstance(rules, dict) else []
+            self._event("understand", f"ready: {len(result['rules'])} rule(s)")
+
+        def finish_edges(box, ec):
+            recs = [r for r in (ec.get("records", []) if isinstance(ec, dict) else [])
+                    if isinstance(r, dict) and isinstance(r.get("record"), str)]
+            box["recs"] = [{**r, "record": r["record"].replace("\r", "").replace("\n", "")[:200]} for r in recs][:40]
+            self._event("edge_cases", f"ready: {len(box['recs'])} record(s)")
+
+        start("understand", "Gemini: extracting business rules (in parallel)", prompts.understand(self.cobol), finish_rules)
+        if self.use_edge_cases:
+            sample = next(iter(self.inputs.values())).splitlines()
+            start("edge_cases", "Gemini: generating pitfall-targeting test records (in parallel)",
+                  prompts.edge_cases(self.cobol, sample), finish_edges)
+
         self._event("translate", "Gemini: translating to Python")
         try:
-            tr = self.gemini.generate_json(prompts.translate(self.cobol, result["rules"], self.fields),
-                                           "translate", self.usage)
+            tr = self.gemini.generate_json(prompts.translate(self.cobol, [], self.fields), "translate", self.usage)
         finally:
-            if worker:
-                worker.join()
-                self._merge_usage(edge["usage"])
+            for box in side.values():
+                box["thread"].join()
+                self._merge_usage(box["usage"])
+        if side["understand"]["error"] is not None:
+            self.warnings.append(f"Business-rule extraction failed, continuing without it: "
+                                 f"{side['understand']['error'].message}")
+            self._event("understand", "skipped: " + side["understand"]["error"].message)
+        edge = {"recs": side.get("edge_cases", {}).get("recs", []),
+                "error": side.get("edge_cases", {}).get("error")}
         tr = tr if isinstance(tr, dict) else {}
         code, functions = str(tr.get("code", "")), _clean_functions(tr.get("functions"), self.fields)
         if not code.strip():
