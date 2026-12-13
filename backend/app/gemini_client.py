@@ -2,6 +2,7 @@
 import json
 import random
 import re
+import threading
 import time
 from dataclasses import dataclass, field
 
@@ -80,7 +81,7 @@ def _classify(exc: Exception) -> str:
         return "next_model"
     if status == 404 or "no longer available" in msg or "not found" in msg:
         return "next_model"
-    if _is_retryable(exc):
+    if _is_retryable(exc) or "client has been closed" in msg:
         return "retry"
     return "fatal"
 
@@ -100,10 +101,18 @@ class Gemini:
         self.models = list(dict.fromkeys(m for m in chain if m))
         self.model = self.models[0]
         self._client = client
+        self._client_lock = threading.Lock()  # pipeline stages call Gemini from several threads
         self._sleep = sleep
 
     @property
     def client(self):
+        # One client shared by all threads. Without the lock, parallel stages each built their
+        # own client and the ones that were replaced got garbage-collected and closed under a
+        # call in flight ("Cannot send a request, as the client has been closed").
+        with self._client_lock:
+            return self._make_client()
+
+    def _make_client(self):
         if self._client is None:
             if not config.GEMINI_API_KEY:
                 raise GeminiFailure("config", "GEMINI_API_KEY is not set. Add it to .env (see .env.example).")

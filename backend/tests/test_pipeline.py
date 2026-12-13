@@ -94,6 +94,28 @@ def test_side_call_failure_is_only_a_warning():
     assert res["status"] != "failed" or res["error"]["stage"] == "translate"
 
 
+def test_parallel_stages_share_one_client():
+    """Regression: parallel stages each built a client; replaced ones were closed mid-call."""
+    import threading
+    from app import gemini_client
+    old = config.GEMINI_API_KEY
+    config.GEMINI_API_KEY = "test-key-not-real"
+    try:
+        g = Gemini(model="stub")
+        seen, barrier = [], threading.Barrier(8)
+
+        def grab():
+            barrier.wait()
+            seen.append(id(g.client))
+        ts = [threading.Thread(target=grab) for _ in range(8)]
+        [t.start() for t in ts]
+        [t.join() for t in ts]
+        assert len(set(seen)) == 1, seen
+    finally:
+        config.GEMINI_API_KEY = old
+    assert gemini_client._classify(RuntimeError("Cannot send a request, as the client has been closed.")) == "retry"
+
+
 def test_backoff_then_success():
     g, models = gem(script=[503, 503])
     res = pipeline.Pipeline(COBOL, {"normal.dat": NORMAL}, gemini=g, max_repairs=0).run()
